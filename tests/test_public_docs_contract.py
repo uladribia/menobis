@@ -154,3 +154,31 @@ def test_generated_tables_have_single_line_headers() -> None:
             f"{name}: table header on line {header_index + 1} is not followed "
             "by the --- separator; the table will not render"
         )
+
+
+def test_generated_tables_describe_the_sampler_used_for_fixed_et() -> None:
+    """All three families use a uniform support and finite Gibbs allocation."""
+    generated = DOCS_DIR / "_generated"
+    for filename, prefix in (
+        ("capabilities.md", "| microcanonical |"),
+        ("microcanonical-routes.md", "| edges_events |"),
+    ):
+        lines = (generated / filename).read_text(encoding="utf-8").splitlines()
+        rows = [s for s in lines if s.startswith(prefix) and " edges_events |" in s]
+        assert len(rows) == 3
+        for row in rows:
+            assert "Gibbs" in row
+            assert "exact direct" not in row.lower()
+
+
+def test_canonical_table_marks_rejected_fits_and_only_one_sampler() -> None:
+    """The full-fit router rejects the two event-count fits in canonical mode."""
+    table = DOCS_DIR / "_generated" / "capabilities.md"
+    rows = {}
+    for line in table.read_text(encoding="utf-8").splitlines():
+        if line.startswith("| canonical | ME |"):
+            cells = [value.strip() for value in line.strip("|").split("|")]
+            rows[cells[2]] = cells[3:5]
+    assert rows["degree_events"] == ["—", "—"]
+    assert rows["edges_events"] == ["—", "—"]
+    assert [key for key, (_, sample) in rows.items() if sample == "yes"] == ["strength"]

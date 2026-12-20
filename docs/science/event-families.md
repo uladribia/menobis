@@ -13,9 +13,10 @@ speed (see [Choose a model](../guide/choose-model.md)).
 
 ## What are ME, B and W?
 
-Each family is defined by a pair degeneracy \(d_F(t)\): the number of
-microscopic arrangements of \(t\) events on pair \((i,j)\). The degeneracy
-drives the conditional occupation law given a pair fugacity \(q_{ij}\).
+The base measure \(d_F(t)\) gives the relative weight of occupation \(t\).
+For B and W it counts layer assignments. For ME, assigning \(T\) labelled
+events to cells produces \(T!/\prod_{ij}t_{ij}!\) arrangements. At fixed
+\(T\), the common factor \(T!\) cancels, leaving \(1/t!\) per cell.
 
 | Family | Name | Degeneracy \(d_F(t)\) | Occupation range | Interpretation |
 |---|---|---|---|---|

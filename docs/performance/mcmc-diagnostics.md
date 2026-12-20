@@ -1,90 +1,114 @@
 ---
-description: MCMC diagnostics — exact targets, initialization, burn-in, mixing, autocorrelation, and effective sample size.
+description: Assess microcanonical output by checking constraints, stationarity at sweep boundaries, connectivity and Monte Carlo uncertainty.
 ---
 
 # MCMC diagnostics
 
 ## TL;DR
 
-MENoBiS microcanonical MCMC routes use kernels with **exactly the target
-distribution as their stationary law**. Finite runs still require burn-in
-and mixing assessment: the stationary law guarantees the limit, not the
-finite-run quality. Inspect acceptance, autocorrelation, and effective
-sample size (ESS) per statistic.
+A network with the right margins passes a **constraint check**. To estimate
+a probability from many such networks, you also need a sampler that preserves
+the target law, can reach the relevant states and has run long enough.
+The current implementations have several known limits.
 
-## Exact target
+## Check the route first
 
-A kernel is **exact stationary MCMC** when its stationary distribution is
-exactly the target constrained measure. Sample exactness is a property of
-the kernel, not of how the initial state was found. See
-[Validation](validation.md) for how exactness is verified.
+| Route | What to check before interpreting frequencies |
+|---|---|
+| `EDGES_EVENTS` | The support is uniform. General occupation allocation uses finite pair Gibbs, even when Python reports `exact_direct`. |
+| `DEGREE_EVENTS` | Two-edge switches may leave the support frozen. Avoid [fixed pairs](../guide/fixed-pairs.md) on this route. |
+| `STRENGTH` | The default sweep length depends on the state and can change the limiting distribution. |
+| `STRENGTH_COST` | The same sweep rule affects cost estimation and sampling. Check the [cost fit](../guide/spatial-costs.md#microcanonical-hybrid-semantics) separately. |
+| `STRENGTH_EDGES`, `STRENGTH_DEGREE` | Caps on auxiliary moves can make some feasible tables unreachable. |
 
-## Initialization
+## Sweep length
 
-The constructor provides one feasible state on the constraint fiber.
-Initialization:
+One **step** is a proposal, including rejections and holds. A **sweep**
+groups steps. For a step matrix \(P\) and target \(\pi\), stationarity means
+\(\pi P=\pi\). Any fixed number of steps preserves that identity.
 
-- must satisfy the hard constraints;
-- need **not** satisfy detailed balance;
-- contributes initial-state bias that burn-in removes.
-
-## Burn-in
-
-Burn-in discards early draws while the chain forgets the initial state.
-Its required length depends on the route and instance; there is no universal
-"more sweeps is enough" rule — measure the diagnostics below.
-
-## Mixing
-
-Mixing describes how fast the chain explores the target state space.
-Fast-mixing chains visit diverse configurations quickly; slow mixing shows
-up as high autocorrelation and small ESS.
-
-## Autocorrelation
-
-For a statistic \(g\) evaluated on chain states \(t_1,\ldots,t_R\), the lag-
-\(\tau\) autocorrelation is
+For fixed strengths the default sweep starts by counting occupied pairs
+\(E(x)\) in the current state \(x\). The observed transition is
 
 \[
-\rho_g(\tau)
-=
-\operatorname{Corr}(g(t_r),g(t_{r+\tau})).
+K(x,y)=P^{L(x)}(x,y),\qquad L(x)=\max\{E(x),2N,1\}.
 \]
+
+Because rows of \(K\) can come from different powers of \(P\), the equality
+\(\pi K=\pi\) can fail. The same issue applies to the strength-cost chain.
+For the outer sweeps of fixed \((s,E)\) and \((s,k)\), the occupied-pair
+count is constant.
+
+**Small example.** Take B with two layers, four nodes, no diagonal, and
+in- and out-strengths all equal to three. There are 69 feasible tables.
+Consider the event that all 12 allowed pairs are occupied. Its target
+probability is \(32/75\). Starting at the target, one variable-length sweep
+already changes that probability from **42.67% to 41.32%**. The stationary
+probability of the sweep chain is **37.80%**.
+
+To reproduce the calculation, enumerate tables with entries in \(\{0,1,2\}\)
+and weight each by \(\prod_{ij}\binom{2}{t_{ij}}\). Construct \(P\) with the
+[occupied-cell proposal](../development/microcanonical-algorithms.md#fixed-strengths).
+Form \(K\) row by row as above and solve \(\nu K=\nu\) with \(\sum_x\nu_x=1\).
+Here \(K^2\) is strictly positive, so the limiting law is unique.
+
+!!! warning "More burn-in cannot remove this bias"
+    Treat default fixed-strength frequencies with caution. The Rust
+    `McmcConfig.proposals_per_sweep` override allows a fixed count.
+    The Python arguments `burn_in_sweeps` and `sweeps_per_sample` control
+    the number of sweeps only. A fixed count resolves the sweep-length
+    issue. Connectivity and mixing still need separate checks.
+
+## Reachability and periodicity
+
+The **fiber** is the set of all tables satisfying the hard constraints.
+Irreducibility means every state in that set is reachable from every other
+state. Aperiodicity rules out a forced return schedule. In a finite chain
+these two properties together with invariance give convergence to the
+target from any starting state.
+
+- **Disconnected supports.** With three nodes, no diagonal and all
+  in/out degrees equal to one, there are two directed triangles.
+  Every two-edge switch creates a forbidden loop. See
+  [Berger and Müller-Hannemann](https://arxiv.org/abs/0912.0685).
+- **Period two.** With two nodes, loops allowed and the same unit degrees,
+  every switch alternates the diagonal and antidiagonal. Each sweep has
+  two switches, so the observed support always returns to its start.
+- **Short bridges.** With two nodes, loops allowed, ME, both margins
+  \((17,17)\) and \(E=2\), the only tables are the diagonal and
+  antidiagonal with entries 17. Crossing requires at least 17 unit moves.
+  The [bridge](../development/microcanonical-fixed-strength-edges.md#path-reversal-and-cap)
+  stops at 16 and undoes the excursion. The degree trace inherits this
+  limitation for unit degrees.
+
+## What Python reports
+
+`sample_model_detailed` returns a single final network, a method and a
+classification. Only the hybrid cost route currently includes numerical
+MCMC counters in `diagnostics`. Its `accepted` and `proposals` describe
+the cost fit. They exclude the subsequent sampling run.
+
+1. Recompute the hard constraints and check the allowed pairs.
+2. Repeat the call with different seeds and, where supported, larger
+   sweep budgets. Compare the statistic you intend to report. Agreement
+   across starts cannot rule out a shared bias or trapped component.
+3. For small problems, compare frequencies with [enumerated target
+   weights](validation.md). Report the family, constraints, diagonal
+   policy, seeds, sweep settings and any fixed pairs.
 
 ## Effective sample size
 
+For a stationary **trajectory** of \(R\) observations of a statistic \(g\),
+let \(\rho_g(h)\) be its autocorrelation at lag \(h\). Estimate
+
 \[
-ESS_g
-\approx
-\frac{R}
-{1+2\sum_{\tau\ge 1}\rho_g(\tau)}.
+R_{\mathrm{eff},g}\approx
+\frac{R}{1+2\sum_{h\ge 1}\rho_g(h)}.
 \]
 
-ESS is **statistic-specific**: a statistic that is insensitive to the slow
-directions of the chain can have a larger ESS than one that probes them.
-Estimate tails of \(g\) only with enough effective samples
-(see [Ensemble statistics](../guide/ensemble-statistics.md)).
-
-## Diagnostics to monitor
-
-- acceptance rate (too low → wasteful proposals; too high → small moves);
-- effective movement rate;
-- support change rate (how often the occupied-pair set changes);
-- trace returns for trace-based kernels;
-- cost ESS for cost-influenced routes;
-- repeated-chain agreement (independent chains, same seed offset);
-- autocorrelation of the high-level metrics you will report.
-
-## A note on convergence language
-
-These kernels have exactly the target distribution as their stationary law,
-so "MCMC does not converge" is inaccurate. The accurate concern is finite-
-run mixing in tight or heterogeneous fibers:
-
-> The kernel has the correct stationary target, but finite-run mixing can be
-> slow in tight or heterogeneous fibers.
-
-Distinguish throughout: deterministic/iterative fit convergence, stochastic
-gamma-fit convergence, stationarity, burn-in, mixing, and Monte Carlo
-error — they are different things (see
-[Validation](validation.md)).
+Use a stable truncation of the autocorrelation sum or batch means.
+Each statistic has its own effective sample size. For tail probabilities,
+use the indicator of the tail event. Repeated calls to `sample_model`
+start new chains, so their order cannot recover a within-chain trajectory.
+Instrument a persistent chain to estimate its autocorrelation, movement
+rate and changes in occupied pairs. See [ensemble statistics](../guide/ensemble-statistics.md).

@@ -33,7 +33,8 @@ s^{\mathrm{out}}, s^{\mathrm{in}}, E(t)=E^{\mathrm{target}},
 
 with \(d_{\mathrm{ME}}=1/t!\), \(d_{\mathrm B}=\binom Mt\),
 \(d_{\mathrm W}=\binom{M+t-1}{t}\) — the same family degeneracies used
-everywhere else. Exactness: **exact stationary MCMC**.
+everywhere else. The kernel preserves this target. The cap can limit
+which states are reachable.
 
 ## Local exact-\(E\) kernel
 
@@ -61,7 +62,9 @@ Define an auxiliary target over the full fixed-strength fiber
 \qquad(\lambda=1.0 \text{ internally}).
 \]
 
-On the exact-\(E\) fiber \(\mu_\lambda=\pi_{(s,E)}\). The same occupied-cell
+Conditioning on the target edge count gives
+\(\mu_\lambda(\cdot\mid E=E^{\mathrm{target}})=\pi_{(s,E)}\).
+The same occupied-cell
 proposal with the edge-distance potential
 \(-\lambda(|E_{\mathrm{new}}-E^{\mathrm{target}}|-|E_{\mathrm{old}}-E^{\mathrm{target}}|)\)
 gives an exactly reversible auxiliary chain \(K_\lambda\).
@@ -94,10 +97,12 @@ P=(1-\rho)P_{\mathrm{local}}+\rho P_{\mathrm{bridge}}
 \qquad(\rho=0.05 \text{ internally}).
 \]
 
-A constant, state-independent mixture of two reversible kernels with the
-same target is reversible, so \(\pi_{(s,E)}\) is the exact stationary
-distribution: the kernel law is exact; burn-in and mixing remain ordinary
-MCMC concerns ([MCMC diagnostics](../performance/mcmc-diagnostics.md)).
+Both kernels preserve \(\pi_{(s,E)}\), so their mixture with constant
+weights is reversible for that law. Reachability depends on the domain
+and the cap. Even with loops allowed, two nodes with both margins
+\((17,17)\) and \(E=2\) require 17 unit moves to cross between supports.
+The 16-step cap prevents that crossing. See
+[MCMC diagnostics](../performance/mcmc-diagnostics.md#reachability-and-periodicity).
 
 ## Validation
 
@@ -126,10 +131,9 @@ kernel.
 
 ## Benchmark evidence
 
-See the committed benchmark matrix
-([Benchmarks](../performance/benchmarks.md)) and
-`microcanonical-fixed-sk-performance.md` decision record for measured
-timings and memory.
+See [Benchmarks](../performance/benchmarks.md) for the measurement
+protocol. The [fixed-degree timings](../decisions/microcanonical-fixed-sk-performance.md)
+include an additional trace around the fixed-edge kernel.
 
 ## Historical design/recovery records
 

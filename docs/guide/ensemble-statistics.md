@@ -125,9 +125,6 @@ MENoBiS exposes two per-node clustering helpers:
 - `occupation_clustering_coefficient(edges)` — **occupation-based**
   clustering.
 
-Report which convention you use; the occupation-based function is *not*
-exported under a "weighted" name.
-
 ### Occupation distribution
 
 `occupation_distribution(edges)` returns the histogram
@@ -136,23 +133,16 @@ and `count`).
 
 ## How many samples?
 
-Avoid fixed universal claims like "100 quick / 1000 for reporting". The
-required number of samples follows from Monte Carlo precision. For an
-estimated probability
+For a tail probability \(p\), estimate Monte Carlo uncertainty from
 
 \[
-\operatorname{SE}(\hat p)
-\approx
-\sqrt{\frac{p(1-p)}{R_{\mathrm{eff}}}},
+\operatorname{SE}(\hat p)\approx
+\sqrt{p(1-p)/R_{\mathrm{eff}}}.
 \]
 
-where
-
-- for independent direct samples: \(R_{\mathrm{eff}}=R\);
-- for correlated MCMC samples: \(R_{\mathrm{eff}}<R\) (account for
-  autocorrelation — see
-  [MCMC diagnostics](../performance/mcmc-diagnostics.md)).
-
-Estimating tails (\(p\) close to 0 or 1) needs many more effective samples
-than estimating means. Decide \(R\) from the precision you need, not from a
-round number.
+For independent draws from the target use \(R_{\mathrm{eff}}=R\). For a
+stationary trajectory use the effective sample size of the tail indicator.
+For example, estimating \(p=0.01\) with a standard error of \(0.001\)
+requires about 9,900 effective draws. This calculation covers sampling
+noise only. Check [MCMC diagnostics](../performance/mcmc-diagnostics.md)
+for bias, connectivity and the limits of repeated one-shot calls.

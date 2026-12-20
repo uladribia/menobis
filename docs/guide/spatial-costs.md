@@ -19,8 +19,8 @@ the grand-canonical pair fugacity becomes
 q_{ij}=x_i y_j f_{ij}=x_i y_j e^{-\gamma d_{ij}}.
 \]
 
-Long pairs receive lower fugacity; how strong that penalty is depends on the
-fitted cost multiplier \(\gamma\).
+For positive \(\gamma\), larger distances reduce fugacity at fixed
+\(x_i,y_j\). A negative \(\gamma\) reverses that effect.
 
 ## When to use cost
 
@@ -101,16 +101,28 @@ sample = sample_model(
 )
 ```
 
-`sample_model_detailed` reports the gamma fit diagnostics
-(`converged`, `gamma`, `expected_cost`, `cost_residual`); inspect them
-before trusting the draw.
+Use `sample_model_detailed` to inspect the fit. Check `converged`,
+`cost_residual` and `expected_cost_standard_error` together. A narrow
+search interval can trigger `converged=True` even if the estimates still
+miss the requested precision. The returned network's realized cost can
+differ from the mean.
+
+When pairs are fixed, `observed_cost` includes their contribution,
+whereas `expected_cost` estimates the mean on the **residual** network.
+Compare quantities on the same scale by adding
+\(\sum_{(i,j)\in Q}r_{ij}d_{ij}\) to `expected_cost` for the full mean.
+Here \(Q\) is the set of frozen pairs and \(r_{ij}\) their fixed occupations.
+
+!!! warning "Sweep length and cost estimates"
+    The gamma search uses the same variable-length sweeps as fixed-strength
+    sampling. This can bias cost estimates even in long runs.
+    See [MCMC diagnostics](../performance/mcmc-diagnostics.md#sweep-length).
 
 ## Scaling warning
 
-The strength+cost routes are the most expensive: fitting solves for the
-node multipliers and \(\gamma\), and the microcanonical variant runs a
-gamma-search MCMC loop. Budget your sample counts accordingly
-(see [Practical scaling](../performance/scaling.md)).
+Each call repeats the stochastic search for the cost multiplier, then
+runs burn-in and sampling at the selected value. Budget for these stages
+separately. See [Practical scaling](../performance/scaling.md).
 
 ## Implementing a custom cost provider
 

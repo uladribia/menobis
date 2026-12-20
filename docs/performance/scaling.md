@@ -6,27 +6,29 @@ description: Practical scaling of MENoBiS — asymptotic complexity, measured wa
 
 ## TL;DR
 
-Grand-canonical all-pairs fitting costs per-iteration \(O(N^2)\) work over
-\(I\) solver iterations; sparse edge-list operations are \(O(E)\); the
-microcanonical sparse state is \(O(E_{\mathrm{occ}})\). Measured wall times
-are hardware- and configuration-specific — read them as "tested at", not
-"supports up to".
+Estimate work from the number of nodes \(N\), occupied pairs \(E\),
+events \(T\) and the constraints you fix. A sparse output can still require
+a scan over all pairs. For MCMC, measure the cost of obtaining a useful
+number of [effective samples](mcmc-diagnostics.md#effective-sample-size).
 
 ## Asymptotic complexity
 
-| Component | Complexity | Notes |
-|---|---|---|
-| Edge-list statistics | \(O(E)\) | single-pass Rust kernels |
-| All-pairs GC fitting | \(O(N^2 I)\) | \(N^2\) admissible pairs per IPF sweep, \(I\) solver iterations |
-| GС sampling (all pairs) | \(O(N^2)\) per draw | independent per-pair draws |
-| MC sparse-state memory | \(O(E_{\mathrm{occ}})\) | occupied pairs only |
-| MC strength-cost route | gamma-search MCMC | fitted \(\gamma\) loop dominates the cost |
-| Filtering observed pairs | \(O(E)\) | per observed pair; absent-edge scan is optional |
+| Route or operation | Main cost in the current implementation |
+|---|---|
+| Grand-canonical sampling over all pairs | \(O(N^2)\) pair visits per draw. All-pairs fitting with \(I\) full passes takes \(O(IN^2)\). The ME strength fit with loops has an \(O(N)\) closed form. |
+| Canonical ME, strengths | \(O(N+RN)\) work for \(R\) rows with positive sampled totals. Each active row copies and scans the destination weights. |
+| Microcanonical \((E,T)\) | Without fixed pairs, support selection uses \(O(E)\) space and sorts the chosen indices. General allocation makes \(25E\) pair updates. |
+| Microcanonical \((E,T)\) with fixed pairs | Python enumerates \(O(N^2)\) candidates and materializes the free pairs before sampling. |
+| Microcanonical \((k,T)\) | Greedy initialization scans candidate destinations. Each support sweep proposes one switch per working edge, possibly in the complement. |
+| Microcanonical \(s\) | Sparse state uses \(O(N+E)\) space for a complete domain. The default [sweep length](mcmc-diagnostics.md#sweep-length) is \(\max(E,2N,1)\). |
+| Microcanonical \(s\) and cost | Repeated sweeps to estimate mean cost at different multipliers, followed by final sampling. |
+| Microcanonical \((s,E)\) | Each sweep makes \(\max(E,2N,1)\) outer proposals by default. Each bridge allows up to 16 auxiliary steps. |
+| Microcanonical \((s,k)\) | A trace copies and sorts the occupied cells at the start and again on return. For \(E\ge 2N\) this adds up to \(O(E^2\log E)\) sorting work per sweep. |
+| Node statistics | Single pass over occupied pairs plus node arrays, \(O(N+E)\). |
 
-Route-specific constructors and kernels follow the code; consult the
-[capability registry](../guide/supported-models.md) and the
-[contributor algorithm index](../development/microcanonical-algorithms.md)
-for backend details.
+These are work or storage estimates for the stages named above.
+A proposal can be rejected or can leave the state unchanged. See the
+[algorithm index](../development/microcanonical-algorithms.md) for details.
 
 ## Sparsity regimes
 
@@ -66,16 +68,24 @@ are what it means.
 
 ## Empirical wall times
 
-Every timing table states its provenance:
+The [fixed-strength and degree benchmark](../decisions/microcanonical-fixed-sk-performance.md)
+measured a single release run per size on Linux. It used ME without
+self-loops, average degree 8, \(T/E=8\), seed 7, three burn-in sweeps
+and one additional sweep, with \(E\) proposals per sweep.
 
-- date and git SHA;
-- CPU model, physical/logical cores, RAM, OS;
-- build profile (release), Python version;
-- self-loop policy, sparsity regime, \(N\), family, constraint;
-- sampling settings (burn-in sweeps, sweeps per sample, sample count);
-- seed, wall time, peak RSS.
+| Nodes | Occupied pairs | Initialization | Four sweeps | Peak RSS |
+|---:|---:|---:|---:|---:|
+| 100 | 800 | 0.002 s | 0.18 s | 6 MiB |
+| 500 | 4,000 | 0.024 s | 6.19 s | 7 MiB |
+| 1,000 | 8,000 | 0.162 s | 79.5 s | 8 MiB |
+| 2,000 | 16,000 | 0.546 s | 285.7 s | 10 MiB |
+| 5,000 | 40,000 | 3.739 s | 1,911 s | 19 MiB |
 
-Values are **tested at** the stated hardware and commit — they are
-measurements for that configuration, not universal limits. See
-[Benchmarks](benchmarks.md) for the metadata schema and how results are
-collected.
+At 5,000 nodes, four sweeps took about 32 minutes. The Python defaults
+request 50 initial and 10 additional sweeps for this route. The benchmark
+measures runtime under a shorter budget. It does not establish how many
+sweeps any particular statistic needs.
+
+The historical record omits the CPU model and exact commit. For new
+measurements, use the [benchmark metadata](benchmarks.md) and report
+initialization time, sampling time, peak memory and movement separately.

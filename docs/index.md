@@ -11,13 +11,12 @@ and flags statistically surprising node pairs.
 
 ## What MENoBiS does
 
-1. **Fit** null models — ME, B, and W occupation families under
-   grand-canonical, canonical, and microcanonical ensembles, with six
-   structural constraint types (strengths, degrees, occupied-pair counts,
-   total events, pair costs, and their combinations).
-2. **Sample** null ensembles — exact direct samplers and validated
-   stationary-MCMC kernels; use the draws to compare observed network
-   statistics with the null.
+1. **Choose a null model.** Select the event family (ME, B or W), the
+   quantities to control and whether those quantities may fluctuate.
+2. **Sample networks.** Fit a grand-canonical or canonical model, or
+   provide hard constraints directly for microcanonical sampling.
+   Check the [limitations of each sampler](performance/mcmc-diagnostics.md)
+   before interpreting a distribution of network statistics.
 3. **Filter** observed node pairs — per-pair p-values against the fitted
    null, with multiple-testing corrections and absent-edge detection.
 
@@ -80,6 +79,7 @@ fit = fit_model(
     constraint=Constraint.STRENGTH,
     strength_out=c.strength_out,
     strength_in=c.strength_in,
+    self_loops=network.self_loops,
 )
 assert fit.converged
 

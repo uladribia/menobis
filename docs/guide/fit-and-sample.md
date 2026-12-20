@@ -6,6 +6,9 @@ description: The core MENoBiS workflow — fit a model, sample from it, and insp
 
 ## TL;DR
 
+Use the observed strength arrays from [Getting started](../getting-started.md)
+and keep the same self-loop policy throughout. Here loops are excluded.
+
 ```python
 from menobis.models import Constraint, Ensemble, ModelFamily, fit_model, sample_model
 
@@ -14,6 +17,7 @@ fit = fit_model(
     constraint=Constraint.STRENGTH,
     strength_out=strength_out,
     strength_in=strength_in,
+    self_loops=False,
 )
 if not fit.converged:
     raise RuntimeError(fit.status)
@@ -40,8 +44,8 @@ sample = sample_model(
 - family-specific Lagrange multipliers (`x`, `y`; `lam`; `z`, `w`; `gamma`;
   `q`; `occupation`) — rarely needed by users.
 
-**Always check `fit.converged` before sampling.** An unconverged fit must
-not be silently sampled; the exact failure text is in `fit.status`.
+Check `fit.converged` before sampling. The caller must handle failed fits.
+Read `fit.status` for the solver status.
 
 Constraints must be feasible for the chosen model. Derive them from a valid
 witness network when possible (see [Getting started](../getting-started.md));
@@ -69,49 +73,59 @@ diagnostics = result.diagnostics
 print(diagnostics.exactness)  # generation category (see below)
 ```
 
-`result.diagnostics.exactness` states **how exact** the draw is:
-
-- `exact_independent` — grand-canonical: per-pair draws from the fitted law;
-- `exact_direct` — direct sampler from the target distribution (canonical
-  and microcanonical `(E,T)` routes);
-- `exact_stationary_mcmc` — validated MCMC kernel; finite-run burn-in and
-  mixing still matter (see [MCMC diagnostics](../performance/mcmc-diagnostics.md)).
+`result.diagnostics.exactness` reports the route classification.
+The [runtime label guide](supported-models.md#runtime-labels) explains
+which routes use finite Markov chains, including `EDGES_EVENTS`.
 
 ## Seeds and reproducibility
 
-Sampling is deterministic given the `seed` argument: the same call with the
-same `seed` and the same fit yields the same `EdgeTable`. Use different
-seeds to generate an ensemble of independent draws.
+Use the same inputs and seed to reproduce a draw on the same build.
+A new seed starts a fresh call. Repeating one-shot MCMC calls also repeats
+initialization and burn-in. Those outputs cannot measure autocorrelation
+along one persistent chain.
 
 ## Canonical
 
-For canonical sampling (ME + STRENGTH), pass the fitted model plus the total
-occupation to fix:
+Reuse the converged ME strength fit from the first example. To simulate
+twice the observed traffic, keep the fitted relative rates and double the
+event budget. The sampler reads the diagonal policy from `fit.self_loops`.
 
 ```python
+total_events = 2 * int(strength_out.sum())
+if total_events <= 0:
+    raise ValueError("This example requires a positive observed total")
+
 sample = sample_model(
     ensemble=Ensemble.CANONICAL,
     family=ModelFamily.ME,
     constraint=Constraint.STRENGTH,
     fit=fit,
     total_events=total_events,
+    seed=7,
 )
+assert sample.total_events == total_events
+assert (sample.source != sample.target).all()
 ```
 
-Canonical fixes total occupation \(T\) exactly; strengths stay soft fitted
-quantities.
+The total doubles exactly. Each fitted strength doubles **in expectation**.
+See the [multinomial law](../science/ensembles.md#canonical) for the variance.
+
+Use a converged Poisson strength fit with positive mass on allowed pairs
+whenever you request a positive total. A zero-mass fit currently returns
+an empty table even for a positive request.
 
 ## Microcanonical
 
-Microcanonical routes sample directly from constraints and need **no fit**:
+Pass the constraints directly. No prior call to `fit_model` is needed.
 
 ```python
 sample = sample_model(
     ensemble=Ensemble.MICROCANONICAL,
     family=ModelFamily.ME,
     constraint=Constraint.STRENGTH,
-    strength_out=strength_out,
-    strength_in=strength_in,
+    strength_out=strength_out.astype("uint64"),
+    strength_in=strength_in.astype("uint64"),
+    self_loops=False,
 )
 ```
 

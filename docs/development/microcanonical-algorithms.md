@@ -1,75 +1,102 @@
 ---
-description: Contributor index of the microcanonical sampling algorithms and their constructors, kernels, and exactness proofs.
+description: How MENoBiS chooses supports, allocates occupations and samples fixed-strength networks.
 ---
 
 # Microcanonical algorithms
 
 ## TL;DR
 
-All microcanonical routes share the two-stage philosophy documented in
-[Microcanonical sampling](../guide/microcanonical.md) — **construct one
-feasible state, then sample the target measure on the constraint fiber**.
-The concrete constructors and kernels differ per constraint; this page maps
-each route to its algorithm and proof.
+When constraints involve only the support and total count, sample the
+support and allocate positive occupations separately. Fixed strengths
+couple rows and columns, so the sampler works on the occupation table.
 
-| Constraint | Constructor | Sampling kernel | Exactness | Detailed page |
-|---|---|---|---|---|
-| `(E,T)` | feasible support/occupations | direct conditional sampler (uniform support + fixed-total Gibbs for ME) | exact direct | — |
-| `(k,T)` | exact-degree support + occupations | degree-support MCMC + occupation allocator, fixed total | exact stationary MCMC | — |
-| `s` | compressed feasible table | 4-cycle occupation MCMC on the residual state | exact stationary MCMC | — |
-| `(s,E)` | exact feasible state (biased initialization-only repair for residual E) | local exact-\(E\) 4-cycle kernel + censored bridge mixture | exact stationary MCMC | [fixed (s,E)](microcanonical-fixed-strength-edges.md) |
-| `(s,k)` | extras-first combinatorial exact constructor | capped first-return degree trace of the fixed-\((s,E)\) kernel \(K_E\) | exact stationary MCMC | [fixed (s,k)](microcanonical-fixed-strength-degree.md) |
-| `s + cost` | feasible strength state | cost-biased chain with fitted gamma; strengths exact, cost expected | hybrid | [fixed strength+cost] — see [Spatial costs](../guide/spatial-costs.md) |
+The hard constraints define the feasible set. The [family weights](../science/event-families.md)
+determine the relative probability of feasible tables. Check the
+[limitations of each chain](../performance/mcmc-diagnostics.md).
 
-## Shared philosophy → concrete algorithms
+## Fixed support size or degrees
 
-The common view is:
+With homogeneous pair weights and a given support of size \(E\), the
+conditional law of its positive occupations is
 
-```text
-constraints
-   |
-   v
-construct one feasible state
-   |
-   v
-sample the target ensemble around/on the corresponding constraint fiber
-   |
-   v
-diagnostics / burn-in / thinning / independent draws as appropriate
-```
+\[
+P(t_1,\ldots,t_E\mid A,T)\propto
+\mathbf 1\!\left[\sum_{a=1}^E t_a=T\right]
+\prod_{a=1}^{E}d_F(t_a),\qquad t_a\ge 1.
+\]
 
-Every route instantiates it differently:
+Its normalizing constant depends on the support only through \(E\).
+Consequently the target support law is uniform among feasible supports.
 
-- `(E,T)` constructs a uniform support/occupation allocation and draws
-  directly from the conditional law;
-- `(k,T)` constructs a support with exact degrees and allocates occupations
-  under a fixed total;
-- `s` compresses the fixed-strength state and runs the occupied-cell
-  (4-cycle) chain;
-- `(s,E)` builds an exact-\(E\) state and mixes the local kernel with the
-  censored bridge;
-- `(s,k)` constructs extras-first (combinatorially, no MCMC) and traces the
-  degree-distance auxiliary chain onto the degree fiber;
-- `s + cost` fits \(\gamma\) so expected cost matches, then runs the
-  cost-biased chain with strengths exact.
+| Route | Support stage | Occupation stage |
+|---|---|---|
+| `EDGES_EVENTS` | Choose \(E\) allowed pairs uniformly without replacement. | Pair Gibbs with 20 initial sweeps followed by 5 sweeps. |
+| `DEGREE_EVENTS` | Build a support with the prescribed degrees and propose directed two-edge switches. | Pair Gibbs with the sweep settings supplied to the degree sampler. |
 
-Construction is **not required to be reversible**; sampling exactness is a
-property of the sampling law/kernel, not of how the initial feasible state
-was found ([Validation](../performance/validation.md)).
+Empty supports, a single occupied cell and \(T=E\) have deterministic
+occupations when feasible. Otherwise the initializer balances \(T\) across
+the occupied cells and shuffles the result. Each Gibbs step picks two
+distinct occupied cells uniformly, keeps their sum \(q\) and redraws
+the first count \(k\) with mass proportional to \(d_F(k)d_F(q-k)\).
 
-## Where the code lives
+| Family | Distribution before restricting to \(1\le k\le q-1\) |
+|---|---|
+| ME | Binomial with \(q\) trials and probability \(1/2\) |
+| B | Hypergeometric with population \(2M\), \(M\) successes and \(q\) draws |
+| W | Beta-binomial with \(q\) trials and parameters \(M,M\) |
 
-- shared capability registry: `menobis.capabilities` (`backend` column);
-- routing: `menobis/routing.py` (`sample_model_detailed` exactness
-  assignment);
-- Rust kernels: `crates/menobis-core` (constructors, chains, trace kernels,
-  gamma fitting);
-- pyo3 bindings: `crates/menobis-python`.
+For W with one layer the positive split is uniform. Each update draws
+from the exact two-cell conditional. The full vector can retain dependence
+on its initial state after a finite number of updates.
 
-## Extending the routes
+## Fixed strengths
 
-When adding or changing a microcanonical route, follow the contributor
-policy: document exactness classification, feasibility, diagnostics, and
-tested scales ([Contributor documentation policy](extending-thesis-cases.md)),
-update the capability registry, and regenerate the support tables
-([Supported models](../guide/supported-models.md)).
+The constructor allocates blocks of events while matching row and column
+totals. It repairs inadmissible cells and capacity violations before the
+chain starts. An elementary move subtracts one from \((a,b),(c,d)\)
+and adds one to \((a,d),(c,b)\). Invalid proposals hold the current state.
+
+Let \(m\) be the number of occupied cells. The first cell is uniform among
+them. The second must differ in both row and column. For first cell
+\((a,b)\), the number of choices is
+\(v_{ab}=m-k_a^{out}-k_b^{in}+1\). If it vanishes, the chain holds.
+Summing the two possible selection orders gives the proposal probability
+
+\[
+Q(x,y)=\frac{1}{m}\left(\frac{1}{v_{ab}}+\frac{1}{v_{cd}}\right).
+\]
+
+Recompute the reverse probability in \(y\) using the incremented cells.
+For target weight \(w(x)=\prod_{ij}d_F(t_{ij})\), accept with probability
+
+\[
+\min\left(1,\frac{w(y)Q(y,x)}{w(x)Q(x,y)}\right).
+\]
+
+With a cost multiplier, include \(\exp[-\gamma C(x)]\) in \(w(x)\).
+The fit estimates \(\gamma\) on the residual problem. The [sweep schedule](../performance/mcmc-diagnostics.md#sweep-length)
+requires a separate stationarity check even when each step is reversible.
+
+## Additional hard constraints
+
+- [Fixed strengths and occupied-pair count](microcanonical-fixed-strength-edges.md)
+  combines local moves with a capped excursion away from the target edge count.
+- [Fixed strengths and degrees](microcanonical-fixed-strength-degree.md)
+  constructs an exact initial table and traces the edge-count kernel back
+  to the degree constraints.
+
+## Source map
+
+Paths are relative to `crates/menobis-core/src/generation/microcanonical/`.
+
+| Responsibility | Source |
+|---|---|
+| Route selection | `route.rs` |
+| Uniform support and allocation settings | `support/uniform_edges.rs`, `conditional/fixed_et.rs` |
+| Conditional allocation | `conditional/fixed_total/chain.rs`, `conditional/fixed_total/pair_conditional.rs` |
+| Directed support | `binary/core.rs`, `binary/switch.rs` |
+| Proposal and sweep | `occupation_mcmc/move_cycle.rs`, `occupation_mcmc/chain.rs` |
+| Bridges, traces and cost fitting | `occupation_mcmc/fixed_edges.rs`, `occupation_mcmc/fixed_degrees.rs`, `occupation_mcmc/cost_fit.rs` |
+
+See [Extending MENoBiS](extending-thesis-cases.md) for the validation and
+documentation steps when a route changes.
