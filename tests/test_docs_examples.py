@@ -106,6 +106,31 @@ def test_getting_started_gc_strength_fit_and_sample(
     assert len(stats.strength_out) == 25
 
 
+def test_canonical_total_and_loop_policy(
+    network: SyntheticNetwork, constraints: SyntheticConstraints
+) -> None:
+    """A changed total is exact and the fitted diagonal policy is retained."""
+    fit = fit_model(
+        family=ModelFamily.ME,
+        constraint=Constraint.STRENGTH,
+        strength_out=constraints.strength_out,
+        strength_in=constraints.strength_in,
+        self_loops=network.self_loops,
+    )
+    assert fit.converged, fit.status
+    total = 2 * network.edges.total_events
+    sample = sample_model(
+        ensemble=Ensemble.CANONICAL,
+        family=ModelFamily.ME,
+        constraint=Constraint.STRENGTH,
+        fit=fit,
+        total_events=total,
+        seed=7,
+    )
+    assert sample.total_events == total
+    assert np.all(sample.source != sample.target)
+
+
 def test_filtering_workflow(
     network: SyntheticNetwork, constraints: SyntheticConstraints
 ) -> None:
@@ -199,7 +224,7 @@ def test_fixed_pairs_partial_fit_residualization(
 
 
 def test_microcanonical_edges_events(network: SyntheticNetwork) -> None:
-    """Microcanonical (E,T): exact direct sampler, E and T exact (§51.6)."""
+    """Check hard E and T after support selection and occupation allocation."""
     target_edges = int(network.edges.num_edges)
     total_events = int(network.edges.total_events)
     sample = sample_model(
@@ -265,7 +290,7 @@ def test_microcanonical_degree_events(
 def test_microcanonical_fixed_strength(
     network: SyntheticNetwork, constraints: SyntheticConstraints
 ) -> None:
-    """Microcanonical fixed strengths: strengths exact, stationary MCMC (§51.8)."""
+    """Check the exact margins and the runtime method label separately."""
     s_out = constraints.strength_out.astype(np.uint64)
     s_in = constraints.strength_in.astype(np.uint64)
     result = sample_model_detailed(

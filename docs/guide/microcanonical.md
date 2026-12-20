@@ -1,188 +1,140 @@
 ---
-description: Microcanonical sampling in MENoBiS — practical meaning, the shared construct-and-sample philosophy, routes, feasibility, and diagnostics.
+description: Sample a directed network with hard constraints, check the result and identify the limits of each microcanonical sampler.
 ---
 
 # Microcanonical sampling
 
 ## TL;DR
 
-Microcanonical (MC) sampling fixes the requested constraints **exactly** in
-every sampled network (with one documented hybrid exception: strength+cost).
-You give MENoBiS constraints, it constructs one feasible state, and samples
-the target measure on the constraint fiber. No fitting step is required for
-MC routes.
+Choose the quantities that must match the observed network in **every**
+draw. Supply them directly to `sample_model`. Only `STRENGTH_COST` fits a
+parameter internally, to match cost **in expectation**.
 
-## Practical meaning
+A feasible table can satisfy every margin and still have the wrong
+probability under the null. Before using sample frequencies for inference,
+check the [limitations of the sampler](../performance/mcmc-diagnostics.md).
 
-A grand-canonical null matches constraints in expectation: every sampled
-network fluctuates around them. A microcanonical null makes the constrained
-quantities **identical in every realization** — a different null
-hypothesis, not a "better" one. Choose between them by the scientific
-question (see [Choose a model](choose-model.md) and
-[Ensembles](../science/ensembles.md)).
+## Choose the constraints
 
-## Shared philosophy
+| Keep fixed | Python constraint | What can still vary |
+|---|---|---|
+| Occupied pairs \(E\) and events \(T\) | `EDGES_EVENTS` | Which pairs carry the events and how many each carries |
+| In/out degrees \(k\) and \(T\) | `DEGREE_EVENTS` | Partners and node strengths |
+| In/out strengths \(s\) | `STRENGTH` | Degrees and occupied pairs |
+| \(s\) and \(E\) | `STRENGTH_EDGES` | Individual degrees and partners |
+| \(s\) and \(k\) | `STRENGTH_DEGREE` | Partners and allocation on the support |
+| \(s\), with an expected cost | `STRENGTH_COST` | Realized total cost and support |
 
-```mermaid
-flowchart TD
-    C[Requested constraints] --> V[Validate feasibility]
-    V --> I[Construct a feasible state]
-    I --> Q{Sampling route}
-    Q -->|Direct conditional sampler| D[Exact direct draw]
-    Q -->|MCMC on constrained state space| M[Exact stationary MCMC]
-    Q -->|Auxiliary chain + return/trace| T[Exact stationary trace kernel]
-    D --> O[Sampled EdgeTable]
-    M --> O
-    T --> O
-    O --> X[Check exact constraints and diagnostics]
-```
+For example, to test whether a hub concentrates its traffic unusually
+strongly **given its number of partners**, fix both strengths and degrees.
+Fixing the global edge count alone leaves that hub's degree free.
 
-- this is the **shared conceptual architecture**;
-- concrete constructors and kernels **differ by constraint**;
-- construction is not required to be reversible;
-- sampling exactness is a property of the **sampling law/kernel**, not of
-  how the initial feasible state was found.
+## Derive feasible inputs
 
-## Current routes
-
-The route table below is generated from the capability registry and is
-authoritative for backends, required arguments, and exactness:
-
---8<-- "_generated/microcanonical-routes.md"
-
-Conceptually, the routes are:
-
-| Route | Exact / controlled quantities | Initialization | Sampling | Exactness |
-|---|---|---|---|---|
-| `(E,T)` | E, T exact | feasible support/occupations | direct conditional sampler | exact direct |
-| `(k,T)` | k, T exact | exact-degree support + occupations | MCMC + occupation allocator | exact stationary MCMC |
-| `s` | strengths exact | compressed feasible table | occupation MCMC | exact stationary MCMC |
-| `(s,E)` | strengths, E exact | exact feasible state | constrained + bridge kernel | exact stationary MCMC |
-| `(s,k)` | strengths, k exact | extras-first constructor | degree-fiber trace | exact stationary MCMC |
-| `s + cost` | strengths exact, cost expected | feasible strength state | cost-biased route | hybrid |
-
-## One feasible example per constraint
-
-Constraints must be feasible. The robust way to obtain feasible constraints
-is to derive them from a valid witness network:
+Start with an observed network. This example generates one without loops
+and keeps that same policy for each null model.
 
 ```python
+import numpy as np
 from menobis.models import Constraint, Ensemble, ModelFamily
-from menobis.routing import sample_model
+from menobis.routing import sample_model, sample_model_detailed
 from menobis.utilities.synthetic import (
     derive_synthetic_constraints,
     generate_pa_geographic_network,
 )
 
-network = generate_pa_geographic_network(30, average_degree=6.0, seed=7)
+network = generate_pa_geographic_network(
+    25, average_degree=5.0, self_loops=False, seed=7
+)
 c = derive_synthetic_constraints(network)
-
-strength_out = c.strength_out.astype("uint64")
-strength_in = c.strength_in.astype("uint64")
-degree_out = c.degree_out.astype("uint32")
-degree_in = c.degree_in.astype("uint32")
+common = dict(
+    ensemble=Ensemble.MICROCANONICAL, family=ModelFamily.ME,
+    self_loops=network.self_loops, seed=7,
+)
+strengths = dict(
+    strength_out=c.strength_out.astype("uint64"),
+    strength_in=c.strength_in.astype("uint64"),
+)
+degrees = dict(
+    degree_out=c.degree_out.astype("uint32"),
+    degree_in=c.degree_in.astype("uint32"),
+)
+E, T = network.edges.num_edges, network.edges.total_events
 ```
 
-Then, per constraint:
+## Fix the number of occupied pairs and events
 
 ```python
-# (E,T): exact occupied-pair count and total events.
 sample = sample_model(
-    ensemble=Ensemble.MICROCANONICAL, family=ModelFamily.ME,
-    constraint=Constraint.EDGES_EVENTS,
-    node_count=len(network.x),
-    target_edges=int(network.edges.num_edges),
-    total_events=int(network.edges.total_events),
+    **common, constraint=Constraint.EDGES_EVENTS,
+    node_count=len(network.x), target_edges=E, total_events=T,
 )
+assert (sample.num_edges, sample.total_events) == (E, T)
+assert np.all(sample.source != sample.target)
+```
 
-# (k,T): exact degree sequences and total events.
-sample = sample_model(
-    ensemble=Ensemble.MICROCANONICAL, family=ModelFamily.ME,
-    constraint=Constraint.DEGREE_EVENTS,
-    degree_out=degree_out, degree_in=degree_in,
-    total_events=int(network.edges.total_events),
+The support is uniform among allowed sets of size \(E\). In the general
+case the sampler then redistributes \(T\) events by pair Gibbs with
+**20 initial sweeps and 5 more before returning**. The public sweep
+arguments have no effect on this route. The runtime label `exact_direct`
+overstates the guarantee for this allocation. The trivial cases \(E=0\),
+\(E=1\) and \(T=E\) bypass the Gibbs chain when feasible.
+
+## Fix degrees or strengths
+
+Choose one call below. Each reuses the inputs from the first example.
+
+```python
+by_degree = sample_model(
+    **common, constraint=Constraint.DEGREE_EVENTS, **degrees, total_events=T,
 )
-
-# fixed strengths.
-sample = sample_model(
-    ensemble=Ensemble.MICROCANONICAL, family=ModelFamily.ME,
-    constraint=Constraint.STRENGTH,
-    strength_out=strength_out, strength_in=strength_in,
+by_strength = sample_model(
+    **common, constraint=Constraint.STRENGTH, **strengths,
 )
-
-# (s,E): fixed strengths and exact occupied-pair count.
-sample = sample_model(
-    ensemble=Ensemble.MICROCANONICAL, family=ModelFamily.ME,
-    constraint=Constraint.STRENGTH_EDGES,
-    strength_out=strength_out, strength_in=strength_in,
-    target_edges=int(network.edges.num_edges),
+with_edges = sample_model(
+    **common, constraint=Constraint.STRENGTH_EDGES, **strengths, target_edges=E,
 )
-
-# (s,k): fixed strengths and exact degree sequences.
-sample = sample_model(
-    ensemble=Ensemble.MICROCANONICAL, family=ModelFamily.ME,
-    constraint=Constraint.STRENGTH_DEGREE,
-    strength_out=strength_out, strength_in=strength_in,
-    degree_out=degree_out, degree_in=degree_in,
-)
-
-# s + cost: fixed strengths, cost matched in expectation (hybrid).
-sample = sample_model(
-    ensemble=Ensemble.MICROCANONICAL, family=ModelFamily.ME,
-    constraint=Constraint.STRENGTH_COST,
-    strength_out=strength_out, strength_in=strength_in,
-    coord_x=network.x, coord_y=network.y,
-    target_cost=float(c.total_cost),
+with_degrees = sample_model(
+    **common, constraint=Constraint.STRENGTH_DEGREE, **strengths, **degrees,
 )
 ```
 
-For a hand-written example, explicitly assert basic feasibility: an
-occupation cannot be negative, an occupied pair needs at least one event
-\(s_i\ge k_i\), and no-self-loop degrees obey \(k_i\le N-1\).
-
-## Exactness
-
-- `(E,T)` routes are **exact direct**: each draw comes from the target
-  constrained distribution, up to ordinary pseudorandom sampling error.
-- All other routes are **exact stationary MCMC**: the kernel has exactly the
-  target distribution as its stationary law, but finite runs need burn-in
-  and mixing considerations.
-- `s + cost` is **hybrid**: strengths exact, cost expected through
-  \(\gamma\). Its `sample_model_detailed` diagnostics report the fitted
-  gamma and expected cost (see below).
-
-`sample_model_detailed(..., ensemble=Ensemble.MICROCANONICAL, ...)` is the
-entry point returning diagnostics:
+Check the hard constraints on both ends of each edge. For example, for
+`with_degrees` the following checks each margin, including zero rows.
 
 ```python
-from menobis.routing import sample_model_detailed
+for nodes, side in [(with_degrees.source, "out"), (with_degrees.target, "in")]:
+    counts = np.zeros(len(network.x), dtype=np.uint64)
+    np.add.at(counts, nodes, with_degrees.occ_num)
+    np.testing.assert_array_equal(counts, strengths[f"strength_{side}"])
+    k = np.bincount(nodes.astype(np.intp), minlength=len(network.x))
+    np.testing.assert_array_equal(k, degrees[f"degree_{side}"])
+```
 
+!!! warning "Before drawing conclusions"
+    The default sweep length can bias `STRENGTH` and `STRENGTH_COST`.
+    Directed switches and capped excursions can leave feasible states
+    unreachable. Avoid `DEGREE_EVENTS` with [fixed pairs](fixed-pairs.md).
+    See [MCMC diagnostics](../performance/mcmc-diagnostics.md) for examples.
+
+## Fix strengths and match cost in expectation
+
+```python
 result = sample_model_detailed(
-    ensemble=Ensemble.MICROCANONICAL, family=ModelFamily.ME,
-    constraint=Constraint.STRENGTH,
-    strength_out=strength_out, strength_in=strength_in,
+    **common, constraint=Constraint.STRENGTH_COST, **strengths,
+    coord_x=network.x, coord_y=network.y, target_cost=float(c.total_cost),
 )
-print(result.diagnostics.exactness)  # e.g. exact_stationary_mcmc
+d = result.diagnostics
+print(d.converged, d.gamma, d.expected_cost, d.expected_cost_standard_error)
 ```
 
-## Feasibility
+Compare the estimated mean and its uncertainty with the target. An individual
+network can have a different cost. See [Spatial costs](spatial-costs.md).
 
-See [Constraints: feasibility](../science/constraints.md#feasibility) for
-the necessary relations. Recall the B \((s,k)\) capacity bound
-\(s_i\le M k_i\), and for \(M=1\) the Bernoulli invariant \(s=k\).
+## Feasibility and implementation
 
-## Diagnostics
-
-For MCMC routes, `sample_model_detailed` reports the generation method and
-exactness on `result.diagnostics`, and for the strength+cost route also the
-gamma fit (`converged`, `gamma`, `expected_cost`, `observed_cost`,
-`cost_residual`). General guidance on burn-in, mixing, autocorrelation and
-effective sample size lives in [MCMC diagnostics](../performance/mcmc-diagnostics.md).
-
-## Detailed algorithms
-
-Route-specific kernels and proofs are in the
-[Microcanonical algorithms](../development/microcanonical-algorithms.md)
-contributor page, with dedicated pages for
-[fixed (s,E)](../development/microcanonical-fixed-strength-edges.md) and
-[fixed (s,k)](../development/microcanonical-fixed-strength-degree.md).
+Always check \(E\le T\) and \(k_i\le s_i\) where applicable. For B with
+\(M\) layers also require \(T\le ME\) and \(s_i\le Mk_i\). See
+[feasibility](../science/constraints.md#feasibility), the
+[route table](supported-models.md#microcanonical-sampling-routes) and
+[algorithm details](../development/microcanonical-algorithms.md).

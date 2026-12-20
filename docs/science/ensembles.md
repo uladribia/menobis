@@ -21,7 +21,7 @@ flowchart LR
     OBS --> MC[Microcanonical]
 
     GC --> GCT[Constraints matched in expectation]
-    CAN --> CANT[Total occupation T exact; remaining fitted structure soft]
+    CAN --> CANT[Fixed total and fluctuating strengths]
     MC --> MCT[Hard constraints define a fiber]
 
     MCT --> INIT[Construct one feasible state]
@@ -52,18 +52,36 @@ quantities average to the observed values*.
 
 ## Canonical
 
-MENoBiS canonical sampling **fixes total occupation \(T\) exactly**. The
-remaining fitted structure is encoded probabilistically rather than fixed
-realization by realization:
+For ME with `STRENGTH`, conditioning independent Poisson pair counts on
+their sum \(T^\star\) gives a **multinomial** distribution. Let \(A\)
+contain the allowed ordered pairs and let \(\lambda_{ij}=x_i y_j\).
+For a positive requested total, the fitted mass \(\Lambda\) must be positive.
 
 \[
-P_{\mathrm{CAN}}(t)=P_{\mathrm{GC}}(t\mid T(t)=T^\star).
+\Lambda=\sum_{(i,j)\in A}\lambda_{ij},\qquad
+p_{ij}=\lambda_{ij}/\Lambda,\qquad
+P_{\mathrm{CAN}}(t)=
+(T^\star)!\prod_{(i,j)\in A}\frac{p_{ij}^{t_{ij}}}{t_{ij}!}
+\quad\text{when }\sum_{(i,j)\in A}t_{ij}=T^\star.
 \]
 
-Canonical is **not** exact-strength sampling. Strengths remain soft,
-fitted quantities; only \(T\) is exact. Canonical is currently implemented
-for family ME with the STRENGTH constraint (the fitted strengths supply the
-multinomial weights and \(T^\star\) supplies the fixed total).
+The probability is zero outside that constraint. For distinct allowed
+pairs \(a,b\), fixing the total couples their occupations.
+
+\[
+\mathbb E[t_a]=T^\star p_a,\qquad
+\mathrm{Var}(t_a)=T^\star p_a(1-p_a),\qquad
+\mathrm{Cov}(t_a,t_b)=-T^\star p_a p_b.
+\]
+
+Every fitted expected strength scales by \(T^\star/\Lambda\).
+If the original fitted total is 1,000, requesting 2,000 events changes a
+fitted mean of 30 outgoing events to 60. A row with probability strictly between zero and one still fluctuates.
+
+The sampler first draws row totals with probabilities \(x_iY_i/\Lambda\),
+where \(Y_i=\sum_{j:(i,j)\in A} y_j\). For each nonempty row it draws
+destinations with probabilities \(y_j/Y_i\) on allowed columns.
+See the [Python example](../guide/fit-and-sample.md#canonical).
 
 ## Microcanonical
 
@@ -95,10 +113,9 @@ The implemented microcanonical routes share a two-stage philosophy:
 1. **construct** one feasible state on the constraint fiber;
 2. **sample** the target measure on (or traced onto) that fiber.
 
-Different constraints use different constructors and different exact
-sampling kernels. The high-level philosophy is shared; the concrete
-algorithms are route-specific and are documented in the
-[contributor algorithm index](../development/microcanonical-algorithms.md).
+The formula defines a target distribution. To assess a particular sampler,
+check its [transition rules](../development/microcanonical-algorithms.md)
+and [limitations](../performance/mcmc-diagnostics.md).
 
 ## Hybrid cost route
 
@@ -108,12 +125,13 @@ The microcanonical `STRENGTH_COST` route is hybrid:
 - cost is controlled **in expectation** through the cost multiplier
   \(\gamma\) (`f_{ij}=e^{-\gamma d_{ij}}`).
 
-Its exactness label is accordingly "exact stationary MCMC with cost matched
-in expectation", never "all constraints exact".
+The target on the strength fiber retains the factor
+\(\exp[-\gamma C(t)]\). The fit estimates \(\gamma\) from Monte Carlo
+measurements. Check the [cost diagnostics](../guide/spatial-costs.md).
 
 ## Which combinations exist?
 
 Only a subset of family × ensemble × constraint combinations is
 implemented. The authoritative list is the
 [generated capability matrix](../guide/supported-models.md), including its
-per-route exactness semantics.
+description of how each sampler works.

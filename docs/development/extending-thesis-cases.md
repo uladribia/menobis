@@ -45,32 +45,16 @@ fitted expectations are the constraint.
 
 ## Add a microcanonical route
 
-MC routes fix constraints **exactly** on a fiber. Every route follows the
-same three-part pattern:
+Define the target on the feasible set. A constructor may use biased
+repair to find a starting state. Validate the entire sampling procedure,
+including its observation schedule. See the [algorithm index](microcanonical-algorithms.md)
+and [MCMC diagnostics](../performance/mcmc-diagnostics.md).
 
-1. **Generate** — construct one feasible state on the constraint fiber.
-2. **Repair** — where the constructor cannot land exactly, drive the state
-   back onto the fiber (e.g. the exact-\(E\) repair). Repair is biased and
-   **initialization-only**; it never enters the stationary kernel.
-3. **Iterate** — run a kernel whose stationary law is exactly the target
-   constrained measure; thin and diagnose as with any MCMC
-   ([MCMC diagnostics](../performance/mcmc-diagnostics.md)).
-
-Construction need not be reversible, Markovian, or part of the sampling
-law at all: sampling exactness is a property of the kernel
-([Validation](../performance/validation.md)). Router overview:
-[Microcanonical algorithms](microcanonical-algorithms.md).
-
-### Route families in the code
-
-| Plan | Routes | Construction | Sampler |
-|---|---|---|---|
-| factorized | `(E,T)`, `(k,T)` | exact-degree/edge support + occupation allocation | support stage + fixed-total pair-Gibbs chain |
-| direct conditional | `(E,T)` | — | direct combinatorial draws (ME/B/W) |
-| coupled occupation MCMC | `s`, `(s,E)`, `(s,k)` | compressed fixed-strength state; extras-first for `(s,k)` | occupied-cell 4-cycle chain; + censored bridge for `(s,E)`; capped first-return degree trace for `(s,k)` |
-
-Dispatch happens in `SamplingPlan::classify` and
-`generation/microcanonical/route.rs`.
+| Plan | Routes | Sampler |
+|---|---|---|
+| Factorized | `(E,T)`, `(k,T)` | Uniform support or degree-preserving switches followed by pair Gibbs for general occupations |
+| Coupled | `s`, `(s,E)`, `(s,k)` | Occupied-cell moves, capped bridges or first-return traces |
+| Hybrid | `s + cost` | Cost-biased chain with a fitted multiplier |
 
 ### Steps
 
@@ -104,30 +88,19 @@ Dispatch happens in `SamplingPlan::classify` and
    reversibility/detailed balance (Metropolis kernels) or the
    conditioning/tracing identity (trace kernels).
 
-6. **Exactness label.** Classify as
-   *exact direct* (one draw from the target law, up to ordinary
-   pseudorandom error), *exact stationary MCMC* (kernel law exact; finite-run
-   burn-in and mixing still matter), or *hybrid* (some quantities exact,
-   others expected — e.g. strength+cost). The label goes in the capability
-   registry and on `sample_model_detailed(...).diagnostics.exactness`.
+6. **Guarantees.** Document hard constraints and the actual allocation
+   algorithm. Validate the runtime label against every stage. Check the
+   complete sweep for invariance, connectivity and periodicity.
 
-7. **Diagnostics.** Expose what mixing you measure: acceptance,
-   effective movement, support change rate, ESS of reported statistics,
-   repeated-chain agreement; cost ESS for cost-influenced routes.
+7. **Diagnostics.** Report movement, support changes and effective
+   sample size per statistic when available.
 
 8. **Wire and document.** PyO3 binding + type stub, Python router dispatch,
    capability registry entry, CLI if appropriate, one tested user example
    (constraints derived from a witness network), smoke test, and docs.
 
-### Feasibility for MC constraints
-
-- \(s_i^{\mathrm{out}}\ge k_i^{\mathrm{out}}\), \(s_i^{\mathrm{in}}\ge k_i^{\mathrm{in}}\);
-- B capacity \(s_i\le M k_i\); for B \(M=1\) (Bernoulli) \(s=k\);
-- \((E,T)\): \(E\le T\), and for B \(T\le ME\);
-- no-self-loop bounds \(k_i\le N-1\).
-
-These are necessary; sparse-domain instances may need additional
-conditions — derive constraints from a witness network in tests and examples.
+See [feasibility checks](../science/constraints.md#feasibility) for
+necessary bounds. Use witness networks for examples and tests.
 
 ## Add a cost provider
 
@@ -159,33 +132,17 @@ new metric:
 | sampling invariant | sampled weights are non-negative integers |
 | CLI/API smoke | public route works and errors are useful |
 
-## Agent workflow
-
-Use a dedicated branch and keep the red/green step small. If changing CLI output
-or flags, apply the CLI guidelines. If changing docs, keep pages brief and run
-`uv run mkdocs build --strict`.
-
 ## Contributor documentation policy
 
-Keep the public documentation and the capability registry in sync:
+Work on a dedicated branch and use a small failing test to guide each change.
+Follow the CLI guidelines when changing flags or output. Update the registry,
+scientific pages, route documentation and example tests together.
+Include the method, hard constraints, diagnostics, limitations and tested
+scales. Check that the generated tables agree with public dispatch.
 
-- **Changing the capability registry** — regenerate the support tables and
-  run the drift check:
-
-  ```bash
-  uv run python scripts/docs/generate_capabilities.py
-  uv run python scripts/docs/generate_capabilities.py --check
-  ```
-
-- **Changing a public signature** — update the documentation examples and
-  their smoke tests (`tests/test_docs_examples.py`) in the same commit.
-- **Adding a family/constraint** — update the scientific model page
-  (`science/event-families.md`, `science/constraints.md`), the generated
-  capabilities update automatically, add one tested user example, add
-  validation evidence, and update performance context.
-- **Adding a sampler** — document the exactness classification
-  (exact direct / exact stationary MCMC / hybrid), feasibility,
-  diagnostics, and tested scales.
-
-`tests/test_public_docs_contract.py` enforces that public pages never claim
-stale capabilities; include it in your red/green loop when touching docs.
+```bash
+uv run python scripts/docs/generate_capabilities.py
+uv run python scripts/docs/generate_capabilities.py --check
+uv run pytest tests/test_public_docs_contract.py tests/test_docs_examples.py
+uv run mkdocs build --strict
+```

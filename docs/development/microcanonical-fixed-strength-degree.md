@@ -68,14 +68,13 @@ acceptance collapses to
 with no internal Hastings or bridge recomputation. The production kernel is
 the **capped first-return trace** of this auxiliary chain onto the fiber
 \(A_k=\{D=0\}\); timeouts deterministically restore the origin (an exact
-self-loop). The tiny exact \(Q/R\) transition-matrix oracle verifies row
-sums, detailed balance and stationarity on every enumerated tiny fiber —
-the kernel law is exact.
+self-loop). The tiny \(Q/R\) oracle checks detailed balance and stationarity
+on enumerated cases. The trace inherits any [disconnected components](../performance/mcmc-diagnostics.md#reachability-and-periodicity)
+of \(K_E\). A cap can also prevent a return along a longer path.
 
-## Initialization: extras-first, combinatorial and exact
+## Initialization
 
-Initialization needs no stationarity, reversibility, or Metropolis rule —
-one valid \(D=0\) state suffices (burn-in provides the rest). Residual
+The constructor finds one feasible state with \(D=0\). Its residual
 extras are \(r=s^{\mathrm{out}}-k^{\mathrm{out}}\), \(c=s^{\mathrm{in}}-k^{\mathrm{in}}\).
 
 ```text
@@ -100,23 +99,10 @@ occupation-1 filler support C on domain minus B
 t = 1 + y on B,  t = 1 on C  ->  exact (s,k) state, D = 0
 ```
 
-The extras **determine the hard row/column co-joint structure**; exact
-degrees are completed afterwards. Complexity: \(O(N)\) candidate scans per
-extras edge (constructor hotspot at large \(N\)), \(O(N+B)\) memory; never
-an \(N\times N\) matrix. Retry exhaustion is **not** mathematical
-infeasibility.
-
-## Why extras-first (and not support-first)
-
-The residual-strength transport is co-joint: it couples strength-heavy rows
-to strength-heavy columns the way the observed support does. Building an
-exact-\(k\) support *from the degree marginals only* loses that correlation,
-so the residual Hall condition failed systematically at N=1000. Extras-first
-routes the transport over the full residual domain — where it is sparse and
-feasible — while enforcing the \(k\) support caps during the transport via
-slot accounting. The legacy degree-repair initializer (walking a random
-exact-\(E\) state down to \(D=0\)) also floored at \(D\approx O(N)\) and was
-replaced; both failures are archived in decision records, not live code.
+The transport assigns extras before completing the support so that
+strength-heavy rows can share edges with strength-heavy columns.
+The constructor scans \(O(N)\) candidates per extras edge. A retry limit
+can be exhausted even when a solution exists.
 
 ## Validation (N=1000, release)
 
@@ -130,9 +116,9 @@ replaced; both failures are archived in decision records, not live code.
   return.
 - **E2E**: the one-shot sampler reproduces exact full strengths, degrees,
   and \(E\) for ME/W/B at N=1000.
-- **Scale**: init 0.16 s at N=1000 → 3.7 s at N=5000; memory flat
-  (6 → 19 MiB, \(O(E)\) state). Full tables in
-  `microcanonical-fixed-sk-performance.md`.
+- **Scale.** Initialization took 0.16 s at N=1000 and 3.7 s at N=5000.
+  Reported memory rose from 6 to 19 MiB. See the
+  [measurements and limitations](../performance/scaling.md#empirical-wall-times).
 
 ## Fixed pairs and the B \(M=1\) invariant
 
@@ -152,10 +138,8 @@ problem can never silently degrade to fixed-\((k,T)\). Exposed through
 `sample_model`/`sample_model_detailed`, the capability registry (ME/B/W),
 and the CLI (`strength-degree-mcmc`) / benchmark CLI.
 
-## Historical design/recovery records
+## Design records
 
-- `../decisions/microcanonical-fixed-sk-direct-init.md`
-- `../decisions/microcanonical-fixed-sk-extras-first-init.md`
-- `../decisions/microcanonical-fixed-sk-trace-mobility.md`
-- `../decisions/microcanonical-fixed-sk-performance.md`
-- `../decisions/microcanonical-fixed-sk-stop.md`
+See the [constructor](../decisions/microcanonical-fixed-sk-extras-first-init.md),
+[trace mobility](../decisions/microcanonical-fixed-sk-trace-mobility.md)
+and [timings](../decisions/microcanonical-fixed-sk-performance.md).

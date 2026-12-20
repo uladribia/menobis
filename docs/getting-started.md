@@ -6,9 +6,7 @@ description: Get started with MENoBiS — install from source, generate an obser
 
 ## TL;DR
 
-MENoBiS fits maximum-entropy null models for directed non-binary networks:
-you derive structural constraints from an observed network, fit a model,
-sample null networks, and compare.
+Derive constraints from a network, sample a null ensemble and compare a statistic.
 
 ## Install from source
 
@@ -50,8 +48,6 @@ print(edges.target[:5])     # target column
 print(edges.occ_num[:5])    # occupation column
 ```
 
-This confirms the canonical schema `source target occ_num`.
-
 ## 3. Derive constraints from the observed network
 
 ```python
@@ -62,8 +58,7 @@ strength_out = c.strength_out
 strength_in = c.strength_in
 ```
 
-Constraints derived from a real network are feasible by construction — the
-way to build honest examples (see [Constraints](science/constraints.md)).
+Keep the [constraints](science/constraints.md) and self-loop policy consistent.
 
 ## 4. Fit a grand-canonical ME strength model
 
@@ -75,6 +70,7 @@ fit = fit_model(
     constraint=Constraint.STRENGTH,
     strength_out=strength_out,
     strength_in=strength_in,
+    self_loops=network.self_loops,
 )
 ```
 
@@ -134,12 +130,14 @@ single = sample_model(
     constraint=Constraint.STRENGTH,
     strength_out=c.strength_out.astype("uint64"),
     strength_in=c.strength_in.astype("uint64"),
+    self_loops=network.self_loops,
     seed=1,
 )
 ```
 
-Every microcanonical draw reproduces the strengths exactly. See
-[Microcanonical sampling](guide/microcanonical.md) for all routes.
+Check the margins of the returned table. Before interpreting its sampling
+frequencies, see the [sweep-length limitation](performance/mcmc-diagnostics.md#sweep-length)
+and the [other routes](guide/microcanonical.md).
 
 ## Where next?
 

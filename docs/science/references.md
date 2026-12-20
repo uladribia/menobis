@@ -8,7 +8,7 @@ description: Primary thesis, core papers, complementary microcanonical reference
 
 MENoBiS implements the theoretical framework of Oleguer Sagarra's doctoral
 thesis on **non-binary maximum-entropy network ensembles**, extended with
-exact microcanonical samplers. Cite the software (via `CITATION.cff`) and
+microcanonical samplers. Cite the software (via `CITATION.cff`) and
 the scientific references relevant to your use.
 
 ## Primary thesis
@@ -18,8 +18,8 @@ application to the study of urban mobility*, PhD thesis, 2015.
 
 <https://hdl.handle.net/10803/400560>
 
-A copy of the thesis PDF ships with the repository at
-[`docs/concepts/OSP_PhD_THESIS.pdf`](../concepts/OSP_PhD_THESIS.pdf).
+[Read the thesis PDF](https://uladribia.github.io/menobis/concepts/OSP_PhD_THESIS.pdf) or open
+`docs/concepts/OSP_PhD_THESIS.pdf` in the source tree.
 
 This is the primary scientific reference for the model ontology: the
 ME/B/W occupation families, the grand-canonical constraint framework, and
@@ -38,6 +38,7 @@ the urban-mobility applications.
 
 | Topic | Reference |
 |---|---|
+| Directed switches and connectivity | A. Berger and M. Müller-Hannemann, [Uniform sampling of undirected and directed graphs with a fixed degree sequence](https://arxiv.org/abs/0912.0685) (2009). Section on directed graphs and triangle reorientation. |
 | Tailored graph ensembles | A. Annibale, A. C. C. Coolen, L. P. Fernandes, F. Fraternali, J. Kleinjung, *Tailored graph ensembles as proxies for biological network data*, J. Phys. A: Math. Theor. 42, 485001 (2009). DOI: `10.1088/1751-8113/42/48/485001` — foundational microcanonical null modelling for binary networks |
 
 ## Citation instructions

@@ -1,53 +1,51 @@
 ---
-description: What MENoBiS actually supports today — the generated capability matrix by ensemble, family, constraint, and verb.
+description: Find the available fit, sample and filter operations for each family, ensemble and constraint.
 ---
 
 # Supported models
 
 ## TL;DR
 
-This page answers: **what is actually supported today?** The matrix below is
-generated from MENoBiS' capability registry. If the code and another
-documentation page disagree, this table is authoritative for public support.
+Read **Fit**, **Sample** and **Filter** separately. If you need a fixed
+total with fitted relative rates, use canonical ME with `STRENGTH`.
+If the margins themselves must be exact, use a microcanonical route.
 
-> **Version note:** capabilities on this page are generated from the current
-> source tree. Regenerate with
-> `uv run python scripts/docs/generate_capabilities.py`; the docs CI checks
-> it with the `--check` flag.
+The capability registry is authoritative for registered routes. The matrix
+also accounts for restrictions in the public router. It describes full
+problems. Check [fixed pairs](fixed-pairs.md) before freezing any cells.
 
 --8<-- "_generated/capabilities.md"
 
 ## Reading the table
 
-- **Fit** — a grand-canonical fit exists for the route (the canonical fit
-  column follows the same registry).
-- **Sample** — a sampler exists for the route.
-- **Filter** — statistical filtering exists for the route.
-- **Exactness / semantics** — how a sampled network is generated and which
-  quantities are exact:
+- **Fit** means `fit_model` accepts the selectors. Canonical ME reuses the
+  grand-canonical fit. Only `STRENGTH` also has a canonical sampler.
+  For `DEGREE_EVENTS` and `EDGES_EVENTS`, the router rejects canonical fitting
+  even though the registry lists those fits.
+- **Sample** means `sample_model` accepts the selectors for feasible inputs.
+  Microcanonical calls take constraints directly. The hybrid cost route
+  estimates its cost multiplier internally.
+- **Filter** indicates a grand-canonical test against a pair distribution.
+- A dash means the operation is unavailable for that combination.
 
-| Label | Meaning |
+## Runtime labels
+
+`sample_model_detailed` returns a method label in `diagnostics.exactness`.
+Read it alongside the algorithm and the [sampling limitations](../performance/mcmc-diagnostics.md).
+
+| Label | Interpretation |
 |---|---|
-| exact independent | each pair drawn directly from its fitted law (grand canonical); constraints are matched in expectation and fluctuate across samples |
-| exact direct | one draw from the target distribution, up to ordinary pseudorandom error |
-| exact stationary MCMC | validated kernel with the target stationary distribution; finite runs still need burn-in/mixing |
-| hybrid (cost expected) | the microcanonical strength+cost route: strengths exact, cost matched in expectation |
+| `exact_independent` | Grand-canonical occupations are independent given the fitted parameters. |
+| `exact_direct` | Canonical ME uses a direct multinomial draw. The same label currently appears for microcanonical `EDGES_EVENTS`, where occupations generally use finite Gibbs sampling. |
+| `exact_stationary_mcmc` | The route uses MCMC. The label alone cannot establish invariance at sweep boundaries, connectivity or adequate mixing. |
 
-Per-route exactness categories are also reported at runtime on
-`sample_model_detailed(...).diagnostics.exactness`.
+## Microcanonical arguments
 
-## Canonical support
-
-Canonical fitting reuses the grand-canonical solver for ME. Canonical
-**sampling** is implemented for ME + STRENGTH only (fixed total occupation
-\(T\), multinomial kernel). See [Ensembles](../science/ensembles.md).
-
-## Microcanonical routes
-
-The dedicated route table below is also generated from the registry:
+Use the [worked examples](microcanonical.md) for all six constraints.
+For B and W, specify `layers=M` explicitly when the layer count differs
+from the Python default of 1.
 
 --8<-- "_generated/microcanonical-routes.md"
 
-Every microcanonical route shares the two-stage philosophy documented in
-[Microcanonical sampling](microcanonical.md): construct one feasible state,
-then sample the target measure on the constraint fiber.
+Regenerate both tables with `uv run python scripts/docs/generate_capabilities.py`.
+The documentation workflow checks them with `--check`.

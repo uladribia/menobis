@@ -6,18 +6,20 @@ description: Fixing or excluding known node pairs — residual-domain partial co
 
 ## TL;DR
 
-Partial constraints freeze specific node-pair occupations before fitting or
-sampling. They are a **residual-domain transformation**, not a separate
-`Constraint` enum. Pass:
+Pass `known_source`, `known_target` and `known_occnum` together to
+`fit_model` for a partial fit or to `sample_model` for a supported
+microcanonical route. Use arrays of equal length with one entry per
+distinct ordered pair. Supply the original totals including the fixed cells.
 
-```python
-known_source=...
-known_target=...
-known_occnum=...
-```
+!!! warning "Route-specific limitations"
+    Avoid `DEGREE_EVENTS` with known pairs. The Python path subtracts their
+    contributions but currently omits the exclusions when calling Rust.
+    A forbidden pair can reappear and a fixed positive pair can be duplicated.
 
-to `fit_model` (partial fitting) or `sample_model` (partial microcanonical
-sampling).
+    `STRENGTH` and `STRENGTH_COST` can include explicit zero rows in the
+    returned table. Remove those rows before counting occupied pairs.
+    `EDGES_EVENTS` with known pairs enumerates the remaining domain in
+    Python. Check the [memory cost](../performance/scaling.md) for large networks.
 
 ## What is frozen?
 
@@ -96,8 +98,18 @@ sample = sample_model(
 )
 ```
 
-The residual problem is sampled over the admissible pairs and the frozen
-positive pairs are merged back, preserving the exact constrained totals.
+For the strength example, normalize away any explicit zeros before using
+`num_edges` or a statistic based on binary support.
+
+```python
+from menobis.data import normalize_edges
+
+sample = normalize_edges(sample.source, sample.target, sample.occ_num)
+```
+
+Check each positive fixed pair occurs exactly once with its requested
+value, and each fixed zero is absent. Dropping zeros cannot repair a
+duplicate or an illegally reoccupied pair.
 
 ## Feasibility
 

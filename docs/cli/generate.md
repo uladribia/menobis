@@ -25,7 +25,7 @@ unless `--output` is set.
 | `strength-degree-poisson` | grand-canonical | ME | strength-degree | |
 | `degree-events-poisson` | grand-canonical | ME | degree-events | needs `--total-events` |
 | `strength-cost-poisson` | grand-canonical | ME | strength-cost | needs `--coordinates` |
-| `custom-poisson` | grand-canonical | ME | custom rates | needs `--total-events`, `--ensemble` |
+| `custom-poisson` | grand-canonical or canonical | ME | custom pair probabilities | `--ensemble poisson` (default) or `--ensemble multinomial`, with `--total-events` |
 | `strength-degree-mcmc` | microcanonical | ME | strength-degree | exact \((s,k)\); extras-first constructor + degree-fiber trace; no fit |
 
 ## Examples
@@ -49,12 +49,20 @@ menobis generate strength-degree-mcmc edges.csv --seed 99 --no-self-loops
 | `--json` | Print JSON to stdout |
 | `--quiet` | Suppress progress |
 | `--seed`, `-s` | Random seed |
-| `--self-loops/--no-self-loops` | Diagonal handling |
+| `--self-loops/--no-self-loops` | Diagonal handling on commands that expose the flag |
 | `--total-events` | Total \(T\) (multinomial, custom, degree-events) |
 | `--ensemble` | `poisson` or `multinomial` (custom only) |
 | `--target-edges` | Target \(E\) (strength-edges) |
 | `--coordinates` | Projected XY coordinate CSV (strength-cost) |
 | `--burn-in-sweeps`, `--sweeps-per-sample` | MCMC settings (`strength-degree-mcmc`) |
+
+## Canonical sampling
+
+`strength-multinomial` uses the ME strength fit with loops allowed.
+The command fixes the total event count. Individual strengths fluctuate.
+To forbid loops, use the [Python API](../guide/fit-and-sample.md#canonical)
+and set `self_loops=False` when fitting. For a table of pair probabilities,
+`custom-poisson --ensemble multinomial` also fixes the total.
 
 ## Microcanonical sampling
 

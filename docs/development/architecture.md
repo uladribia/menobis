@@ -72,19 +72,18 @@ Filtering never calls generation internally; both consume
 |---|---|---|
 | grand-canonical | expected (fitted multipliers) | independent pairs, filters |
 | canonical | one exact global (T) | multinomial (ME strength) |
-| microcanonical | exact (strengths, E, T, k, T); expected cost (STRENGTH_COST hybrid) | occupation MCMC (s), fixed edges + bridge (s,E), extras-first + degree trace (s,k), fixed-total Gibbs (E,T / k,T), uniform support (E,T), cost-biased gamma (s+cost) |
+| microcanonical | hard constraints on strengths, degrees, E or T, with expected cost for STRENGTH_COST | occupation MCMC (s), fixed edges + bridge (s,E), extras-first + degree trace (s,k), fixed-total Gibbs (E,T / k,T), uniform support (E,T), cost-biased gamma (s+cost) |
 
 Self-loop policies are supported across microcanonical backends; the
 admissible-pair domain follows the policy.
 
 ## Exactness
 
-Exactness categories per route are assigned in `menobis/routing.py`
-(`sample_model_detailed`) and surfaced on `result.diagnostics.exactness`;
-the [generated capability matrix](../guide/supported-models.md) lists them
-per route. Theoretical claims are always "exact stationary MCMC" (kernel
-law), never "exact samples" without qualification
-([Validation](../performance/validation.md)).
+`sample_model_detailed` assigns a classification in `menobis/routing.py`.
+The [support matrix](../guide/supported-models.md) describes the algorithm
+the route runs. Check [invariance at observation times](../performance/validation.md)
+and [reachability](../performance/mcmc-diagnostics.md#reachability-and-periodicity)
+separately from hard-constraint recovery.
 
 ## Contributor documentation
 

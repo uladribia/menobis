@@ -112,17 +112,11 @@ Constraints interact with the statistics you compare:
 
 ## Step 5 — Check computational feasibility
 
-Do this **after** the scientific choice:
-
-- all-pairs grand-canonical fitting scales with \(N^2\) per iteration;
-- microcanonical sparse states scale with the occupied-pair count;
-- the strength+cost microcanonical route includes a fitted gamma search and
-  is the slowest MC route.
-
-Never recommend `STRENGTH_EDGES` "instead of" `STRENGTH_DEGREE` as a pure
-speed workaround: prefer it only when both null hypotheses are
-scientifically acceptable. Quantitative guidance lives in
-[Practical scaling](../performance/scaling.md).
+See [Practical scaling](../performance/scaling.md) for the cost of each
+route. In particular, fixed strengths plus degrees can spend most of
+their runtime in the trace and strength plus cost repeats a gamma search.
+Use [MCMC diagnostics](../performance/mcmc-diagnostics.md) to check
+whether the sampler can explore your feasible set.
 
 ## Worked example: concentration of outgoing trips
 
@@ -134,21 +128,17 @@ Y_{2,i}^{\mathrm{out}}=\sum_j\left(\frac{t_{ij}}{s_i^{\mathrm{out}}}\right)^2.
 \]
 
 **Null A — strength only.** Question: *is the observed \(Y_2\) explained by
-origin and destination activity marginals?* Fit a strength-only model
+origin and destination activity marginals?* Choose a strength-only model
 (GC or MC).
 
 **Null B — strength + degree.** Question: *is the observed \(Y_2\) still
 unusual after also controlling how many destinations each origin reaches?*
-Fit a strength + degree model.
+Choose a strength + degree model.
 
 - **GC version:** strengths/degrees are matched in expectation and
   fluctuate across sampled networks.
 - **MC version:** the chosen hard constraints are identical in every sampled
   network.
-
-Which version you choose changes the scientific question: more constraints
-mean a different null hypothesis, not a stricter version of the same one.
-There is no speed recommendation attached to this example.
 
 ## Next steps
 

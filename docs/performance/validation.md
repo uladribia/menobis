@@ -6,28 +6,39 @@ description: How MENoBiS validates samplers and fits — mathematical, constrain
 
 ## TL;DR
 
-MENoBiS validates exactness mathematically (stationarity/detailed balance),
-constraint recovery at the realization level, scalability on the benchmark
-matrix, and calibration statistically. Exact stationary laws do **not**
-imply rapid mixing; validation evidence is per-route and per-instance.
+Check three claims independently. Does every draw meet its hard
+constraints? Does the transition used to record observations preserve
+the target law? Can a run explore that law well enough to estimate the
+statistic of interest?
 
 ## Mathematical validation
 
-- **Exact enumeration** on tiny instances where the full target distribution
-  can be enumerated, comparing implemented kernels against the closed form;
-- **Detailed balance** for Metropolis kernels;
-- **Stationarity** — the target measure is invariant for the kernel;
-- **Exact conditioning identities** — GC conditioned on hard constraints
-  yields the MC target where the identity holds (see
-  [Ensemble equivalence](../science/ensemble-equivalence.md)).
+On small instances, enumerate the feasible tables and normalize their
+[family weights](../science/ensembles.md#microcanonical). Compare the
+transition matrix with that reference distribution.
+
+| Check | What to verify |
+|---|---|
+| Stochastic matrix | Probabilities are non-negative and each row sums to one, including holds. |
+| Detailed balance for reversible kernels | \(\pi_xP_{xy}=\pi_yP_{yx}\) for each pair of states. |
+| Invariance at observation times | Test \(\pi K=\pi\) for the actual sweep or trace matrix \(K\), including the stopping rule. |
+| Connectivity | Count communicating classes across **all** feasible states, including unseen states. |
+| Periodicity | Check forced cycles at the recording interval. |
+| Finite runs | Compare distributions of unconstrained observables against the exact reference from different initial states. |
+
+See the [four-node sweep example](mcmc-diagnostics.md#sweep-length) and
+[connectivity counterexamples](mcmc-diagnostics.md#reachability-and-periodicity).
+An [exact conditioning identity](../science/ensemble-equivalence.md)
+specifies the target even when an implementation has sampling limitations.
 
 ## Constraint validation
 
-- realization-level recovery: sampled networks reproduce the constrained
-  quantities exactly (microcanonical) or in expectation within tolerance
-  (grand-canonical);
-- fitted expectation recovery: strengths/degrees/cost/E/T reproduce their
-  input sequences within documented relative tolerance.
+- Check the total of every canonical sample. Compare mean margins with the
+  [rescaled expectations](../science/ensembles.md#canonical).
+- Check every hard microcanonical constraint in every draw. For the hybrid
+  route compare mean cost with the target and report its uncertainty.
+- Check grand-canonical expectations against the input constraints within
+  the documented tolerances.
 
 ## Scalability validation
 
@@ -38,41 +49,17 @@ imply rapid mixing; validation evidence is per-route and per-instance.
 
 ## Statistical validation
 
-- null calibration: p-values of null samples are uniform in the
-  compatible region;
-- filter false-positive rate control;
-- sampled observable comparison: ensemble statistics behave like the
-  observed ones when both come from the same null.
+For an inclusive discrete tail under a known null, a valid p-value
+satisfies \(P(p\le\alpha)\le\alpha\). Discrete counts can make it
+conservative. When the same observations determine fitted parameters
+or support selection, repeat those steps inside calibration experiments.
+Report false-positive rates and uncertainty for the actual
+[filtering procedure](../science/filtering.md).
 
 ## What validation does not prove
 
-Explicitly:
-
-- an **exact stationary law does not imply rapid mixing** — finite-run
-  autocorrelation must still be assessed
-  ([MCMC diagnostics](mcmc-diagnostics.md));
-- one N=1000 benchmark does not prove every heterogeneous instance is easy;
-- necessary feasibility tests are not always sufficient for sparse-domain
-  feasibility;
-- empirical ensemble similarity is not a theorem
-  ([Ensemble equivalence](../science/ensemble-equivalence.md)).
-
-## Exactness taxonomy
-
-```mermaid
-flowchart TD
-    A[Sampler output] --> B{Generation mechanism}
-    B -->|Direct conditional draw| D[Exact direct]
-    B -->|Validated MCMC kernel| M[Exact stationary MCMC]
-    B -->|Hard + expected constraints| H[Hybrid semantics]
-
-    M --> BI[Finite burn-in still matters]
-    M --> MI[Mixing still matters]
-    H --> EX[Exact constraints named explicitly]
-    H --> EP[Expected constraints named explicitly]
-```
-
-The supported-model matrix
-([Supported models](../guide/supported-models.md)) states the exactness
-category per route; the smoke-test suite runs a deterministic end-to-end
-workflow per critical route.
+Exact constraint recovery alone cannot establish the probability of
+each feasible table. Detailed balance alone cannot establish that all
+states communicate. One successful benchmark cannot establish feasibility
+or rapid mixing at other sizes or on other domains. Check the
+[route limitations](mcmc-diagnostics.md) before interpreting empirical tails.

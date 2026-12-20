@@ -1,9 +1,8 @@
 """Generate public capability and route tables from the MENoBiS capability registry.
 
-The capability registry in ``menobis.capabilities`` is the single machine-readable
-source of truth for supported ``(verb, ensemble, family, constraint)`` routes.
-This script renders that registry into Markdown tables used by the public
-documentation, so support claims can never drift from code.
+The capability registry supplies candidate routes and argument names.
+The public tables also account for the full-fit router's restrictions and
+describe the sampling algorithm separately from runtime metadata.
 
 Usage (from the repository root)::
 
@@ -58,54 +57,52 @@ CONSTRAINT_ORDER = [
     Constraint.EDGES_EVENTS,
 ]
 
-# Exactness semantics for the SAMPLE verb, keyed by (ensemble, constraint).
-# Mirrors the exactness assigned at runtime in ``menobis.routing``:
-# ``sample_model_detailed`` reports the same category on
-# ``result.diagnostics.exactness``.
+# Describe the implemented sampler. The Python metadata for fixed (E,T)
+# still says exact_direct even when Rust runs the pair-Gibbs chain.
 SAMPLE_SEMANTICS: dict[tuple[Ensemble, Constraint], str] = {
     (Ensemble.GRAND_CANONICAL, Constraint.STRENGTH): (
-        "exact independent; matched in expectation"
+        "independent pairs, constraints in expectation"
     ),
     (Ensemble.GRAND_CANONICAL, Constraint.STRENGTH_COST): (
-        "exact independent; matched in expectation"
+        "independent pairs, constraints in expectation"
     ),
     (Ensemble.GRAND_CANONICAL, Constraint.STRENGTH_EDGES): (
-        "exact independent; matched in expectation"
+        "independent pairs, constraints in expectation"
     ),
     (Ensemble.GRAND_CANONICAL, Constraint.STRENGTH_DEGREE): (
-        "exact independent; matched in expectation"
+        "independent pairs, constraints in expectation"
     ),
     (Ensemble.GRAND_CANONICAL, Constraint.DEGREE_EVENTS): (
-        "exact independent; matched in expectation"
+        "independent pairs, constraints in expectation"
     ),
     (Ensemble.GRAND_CANONICAL, Constraint.EDGES_EVENTS): (
-        "exact independent; matched in expectation"
+        "independent pairs, constraints in expectation"
     ),
-    (Ensemble.CANONICAL, Constraint.STRENGTH): (
-        "exact direct; T fixed, remaining structure soft"
-    ),
+    (Ensemble.CANONICAL, Constraint.STRENGTH): ("direct multinomial, T fixed"),
     (Ensemble.MICROCANONICAL, Constraint.STRENGTH): (
-        "exact stationary MCMC; strengths exact"
+        "4-cycle MCMC, variable sweep length"
     ),
     (Ensemble.MICROCANONICAL, Constraint.STRENGTH_COST): (
-        "exact stationary MCMC; hybrid (cost expected)"
+        "cost-biased MCMC, variable sweep length"
     ),
     (Ensemble.MICROCANONICAL, Constraint.STRENGTH_EDGES): (
-        "exact stationary MCMC; strengths, E exact"
+        "local moves and capped bridges"
     ),
     (Ensemble.MICROCANONICAL, Constraint.STRENGTH_DEGREE): (
-        "exact stationary MCMC; strengths, degrees exact"
+        "capped first-return trace"
     ),
     (Ensemble.MICROCANONICAL, Constraint.DEGREE_EVENTS): (
-        "exact stationary MCMC; k, T exact"
+        "directed switches and pair Gibbs"
     ),
-    (Ensemble.MICROCANONICAL, Constraint.EDGES_EVENTS): ("exact direct; E, T exact"),
+    (Ensemble.MICROCANONICAL, Constraint.EDGES_EVENTS): (
+        "uniform support and pair Gibbs"
+    ),
 }
 
 # Exact/controlled quantities for the microcanonical route table (guide page).
 MC_CONTROLLED: dict[Constraint, str] = {
     Constraint.STRENGTH: "strengths exact",
-    Constraint.STRENGTH_COST: "strengths exact; cost expected (gamma)",
+    Constraint.STRENGTH_COST: "strengths exact, cost in expectation",
     Constraint.STRENGTH_EDGES: "strengths, E exact",
     Constraint.STRENGTH_DEGREE: "strengths, degree sequences exact",
     Constraint.DEGREE_EVENTS: "degree sequences, T exact",
@@ -142,7 +139,15 @@ def git_short_sha() -> str:
 def _check(
     verb: Verb, ensemble: Ensemble, family: ModelFamily, constraint: Constraint
 ) -> str:
-    """Render a verb support cell: ``yes`` when the registry supports it."""
+    """Report whether the public router accepts this operation."""
+    # _fit_model restricts both event-count fits to the grand canonical
+    # ensemble, although the registry currently includes all six ME fits.
+    if (
+        verb is Verb.FIT
+        and ensemble is Ensemble.CANONICAL
+        and constraint in (Constraint.DEGREE_EVENTS, Constraint.EDGES_EVENTS)
+    ):
+        return "—"
     cap = REGISTRY.get((verb, ensemble, family, constraint))
     return "yes" if cap is not None and cap.supported else "\u2014"
 
@@ -150,7 +155,7 @@ def _check(
 def _sample_semantics(
     ensemble: Ensemble, family: ModelFamily, constraint: Constraint
 ) -> str:
-    """Return the SAMPLE exactness semantics for a route, or ``n/a``."""
+    """Return the implemented sampling algorithm for a route, or ``n/a``."""
     cap = REGISTRY.get((Verb.SAMPLE, ensemble, family, constraint))
     if cap is None or not cap.supported:
         return "n/a"
@@ -183,7 +188,7 @@ def generate_capabilities() -> str:
         f"_Registry source SHA: `{git_short_sha()}` · generated:"
         f" {datetime.now(UTC).isoformat(timespec='seconds')}_",
         "",
-        "| Ensemble | Family | Constraint | Fit | Sample | Filter | Exactness / semantics |",  # noqa: E501
+        "| Ensemble | Family | Constraint | Fit | Sample | Filter | Sampling algorithm |",  # noqa: E501
         "|---|---|---|---|---|---|---|",
     ]
 
@@ -219,7 +224,7 @@ def generate_microcanonical_routes() -> str:
         f"_Registry source SHA: `{git_short_sha()}` · generated:"
         f" {datetime.now(UTC).isoformat(timespec='seconds')}_",
         "",
-        "| Constraint | Family | Exact / controlled | Backend | Required arguments | Exactness |",  # noqa: E501
+        "| Constraint | Family | Controlled quantities | Backend | Arguments | Sampling algorithm |",  # noqa: E501
         "|---|---|---|---|---|---|",
     ]
 
