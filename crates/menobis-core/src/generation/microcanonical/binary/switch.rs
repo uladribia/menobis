@@ -181,11 +181,14 @@ pub fn alternating_cycle_step(
     let d: isize = if rng.random::<bool>() { 1 } else { -1 };
 
     // Proposed additions: (r_i, c_{i+d mod h}).
-    let mut additions: Vec<(u64, u64)> = Vec::with_capacity(h);
-    for i in 0..h {
-        let next = (i as isize + d).rem_euclid(h as isize) as usize;
-        additions.push((rows[i], cols[next]));
-    }
+    let additions: Vec<(u64, u64)> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, &r)| {
+            let next = (i as isize + d).rem_euclid(h as isize) as usize;
+            (r, cols[next])
+        })
+        .collect();
 
     // Validate everything before mutation: admissible, loop policy, and
     // absent from the current support (additions never coincide with the
