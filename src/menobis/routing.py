@@ -21,6 +21,8 @@ if TYPE_CHECKING:
     from menobis.filtering.types import FilterResult
     from menobis.models.types import FitResult, SamplingResult, StrengthCostDiagnostics
 
+from menobis.models.validation import validate_hard_count as _validate_hard_count
+
 
 def route_model(
     verb: Verb,
@@ -157,7 +159,7 @@ def sample_model(
     strength_in: NDArray[Any] | None = None,
     degree_out: NDArray[Any] | None = None,
     degree_in: NDArray[Any] | None = None,
-    total_events: int | None = None,
+    total_events: int | float | None = None,
     target_edges: int | None = None,
     target_cost: float | None = None,
     coord_x: NDArray[Any] | None = None,
@@ -232,7 +234,7 @@ def sample_model_detailed(
     strength_in: NDArray[Any] | None = None,
     degree_out: NDArray[Any] | None = None,
     degree_in: NDArray[Any] | None = None,
-    total_events: int | None = None,
+    total_events: int | float | None = None,
     target_edges: int | None = None,
     target_cost: float | None = None,
     coord_x: NDArray[Any] | None = None,
@@ -662,7 +664,7 @@ def _sample_model(
     strength_in: NDArray[Any] | None = None,
     degree_out: NDArray[Any] | None = None,
     degree_in: NDArray[Any] | None = None,
-    total_events: int | None = None,
+    total_events: int | float | None = None,
     target_edges: int | None = None,
     target_cost: float | None = None,
     coord_x: NDArray[Any] | None = None,
@@ -685,6 +687,10 @@ def _sample_model(
     confidence_multiplier: float = 2.09,
     batch_count: int = 20,
 ) -> EdgeTable | tuple[EdgeTable, StrengthCostDiagnostics]:
+    # Hard-count validation before any integer coercion downstream: every
+    # branch consumes the validated value.
+    if total_events is not None:
+        total_events = _validate_hard_count(total_events, "total_events")
     from menobis.data.frames import EdgeTable
     from menobis.models.generation import (
         _sample_degree_events_fixed_kt,
@@ -1028,16 +1034,26 @@ def _sample_model(
                     f"{type(fit).__name__}"
                 )
                 raise TypeError(msg)
+            if not fit.converged:
+                msg = "canonical sampling requires a converged strength fit"
+                raise ValueError(msg)
+            if fit.family != "poisson":
+                msg = (
+                    "canonical sampling supports only the Poisson strength "
+                    f"fit (family='poisson'), got {fit.family!r}"
+                )
+                raise UnsupportedModelCaseError(msg)
             if total_events is None:
                 msg = "canonical sampling requires total_events"
                 raise ValueError(msg)
+            total_events_validated = _validate_hard_count(total_events, "total_events")
             return _sample_model_router(
                 ensemble="canonical",
                 family="ME",
                 constraint="strength",
                 x=fit.x.tolist(),
                 y=fit.y.tolist(),
-                total_events=int(total_events),
+                total_events=total_events_validated,
                 self_loops=fit.self_loops,
                 seed=seed,
             )

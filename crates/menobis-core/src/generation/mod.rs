@@ -56,7 +56,7 @@ mod tests {
         let x = vec![3.0, 5.0, 2.0];
         let y = vec![4.0, 6.0, 1.0];
         let total = 1000;
-        let edges = sample_strength_multinomial(&x, &y, total, true, 42);
+        let edges = sample_strength_multinomial(&x, &y, total, true, 42).unwrap();
         let sum: u64 = edges.occ_nums.iter().sum();
         assert_eq!(sum, total);
     }

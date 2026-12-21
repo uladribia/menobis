@@ -33,6 +33,14 @@ def test_generate_multinomial_json(tmp_path: Path) -> None:
     assert '"occ_num"' in result.output
 
 
+def test_generate_multinomial_help_states_fixed_total() -> None:
+    """The help must say only the total is fixed, not the strengths."""
+    result = runner.invoke(app, ["generate", "strength-multinomial", "--help"])
+    assert result.exit_code == 0, result.output
+    assert "fixed total" in result.output
+    assert "conditionally multinomial" in result.output
+
+
 def test_generate_degree_events_me_json(tmp_path: Path) -> None:
     input_path = tmp_path / "edges.csv"
     _edges(input_path)

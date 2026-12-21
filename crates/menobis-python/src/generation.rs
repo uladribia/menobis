@@ -344,9 +344,10 @@ pub(crate) fn sample_strength_multinomial(
     total_events: u64,
     self_loops: bool,
     seed: u64,
-) -> (Vec<u64>, Vec<u64>, Vec<u64>) {
-    let edges = core_sample_strength_multinomial(&x, &y, total_events, self_loops, seed);
-    (edges.sources, edges.targets, edges.occ_nums)
+) -> PyResult<(Vec<u64>, Vec<u64>, Vec<u64>)> {
+    let edges = core_sample_strength_multinomial(&x, &y, total_events, self_loops, seed)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok((edges.sources, edges.targets, edges.occ_nums))
 }
 
 /// Sample from the microcanonical fixed-strength + fixed-edge-count
@@ -1423,7 +1424,8 @@ fn sample_model_canonical(
     let t = total_events.ok_or_else(|| PyValueError::new_err("canonical requires total_events"))?;
     let net = menobis_core::generation::canonical::sample_strength_multinomial(
         &x, &y, t, self_loops, seed,
-    );
+    )
+    .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok((net.sources, net.targets, net.occ_nums))
 }
 

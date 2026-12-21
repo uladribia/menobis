@@ -3,6 +3,8 @@
 //! At least one global integer quantity (total events) is exact while pair
 //! occupations remain conditionally multinomial.
 
+use thiserror::Error;
+
 use crate::pairs::{chunk_seed, PARALLEL_PAIR_THRESHOLD, SPARSE_CHUNK_SIZE};
 use rand::rngs::StdRng;
 use rand::Rng;
@@ -11,6 +13,24 @@ use rand_distr::{Binomial, Distribution};
 use rayon::prelude::*;
 
 use super::output::{merge_samples, SampledNetwork};
+
+/// Errors from the canonical strength-multinomial sampler.
+#[derive(Debug, Clone, PartialEq, Error)]
+pub enum CanonicalError {
+    /// The rate arrays are invalid (length mismatch, non-finite or
+    /// negative entries).
+    #[error("invalid multinomial rates: {0}")]
+    InvalidRates(String),
+    /// A positive total was requested but the admissible rate mass is
+    /// zero or non-finite, so no valid distribution exists.
+    #[error(
+        "zero or non-finite admissible rate mass for total_events = {total_events}"
+    )]
+    ZeroRateMass {
+        /// The requested positive total.
+        total_events: u64,
+    },
+}
 
 pub fn sample_custom_multinomial(
     sources: &[u64],
@@ -23,51 +43,51 @@ pub fn sample_custom_multinomial(
     sparse_multinomial_sample(sources, targets, probabilities, total_events, &mut rng)
 }
 
-/// Exact-strength stub-matching sampler for fixed-strength ME with self-loops.
+/// Canonical ME sampler with node-factorized probabilities and fixed total.
 ///
-/// Creates `s_out[i]` outgoing stubs for each node `i` and `s_in[j]` incoming
-/// stubs for each node `j`, then pairs them by random shuffle. This produces
-/// an unbiased uniform sample from the space of all integer-occupation directed
-/// graphs with the exact given strength sequence and self-loops allowed.
+/// The joint cell probabilities are `p_ij = x_i * y_j / Z` over the allowed
+/// cells, where `Z = Σ_i x_i * Y_i` and `Y_i = Σ_{j allowed in row i} y_j`.
+/// Only the global total `T` is fixed: a draw assigns `T` events in a
+/// two-level multinomial (row totals, then within-row destinations).
+/// This is **not** a uniform sample over tables with fixed strengths —
+/// exact-strength sampling requires the microcanonical samplers.
 ///
-/// **Important**: this uniform sampling property only holds when self-loops are
-/// allowed. Without self-loops the rejection/constraint introduces bias that
-/// requires more sophisticated algorithms (e.g., MCMC) to correct.
+/// Row masses are computed with exclusive prefix and suffix sums so the
+/// `y_sum − y_i` form of the loopless row mass never cancels catastrophically
+/// (e.g., `x = [1, 0], y = [1e20, 1]` keeps mass `1` on row 0).
+///
+/// # Errors
+///
+/// Returns [`CanonicalError::InvalidRates`] for mismatched lengths or
+/// non-finite/negative rates, and [`CanonicalError::ZeroRateMass`] when a
+/// positive `total_events` is requested but `Z` is zero or non-finite.
+/// A zero total with valid inputs returns a typed empty table.
 pub fn sample_strength_multinomial(
     x: &[f64],
     y: &[f64],
     total_events: u64,
     self_loops: bool,
     seed: u64,
-) -> SampledNetwork {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let n = x.len();
-    let y_sum: f64 = y.iter().sum();
-    let mut result = SampledNetwork::default();
-
-    let row_rates: Vec<f64> = x
-        .iter()
-        .enumerate()
-        .map(|(i, &xi)| {
-            if self_loops {
-                xi * y_sum
-            } else {
-                xi * (y_sum - y[i])
-            }
-        })
-        .collect();
+) -> Result<SampledNetwork, CanonicalError> {
+    let row_rates = multinomial_row_rates(x, y, self_loops)?;
     let total_rate: f64 = row_rates.iter().sum();
-    if total_rate == 0.0 {
-        return result;
+    if total_events == 0 {
+        // Valid inputs and zero total: typed empty table.
+        return Ok(SampledNetwork::default());
+    }
+    if !(total_rate > 0.0) || !total_rate.is_finite() {
+        return Err(CanonicalError::ZeroRateMass { total_events });
     }
 
+    let mut rng = StdRng::seed_from_u64(seed);
     let row_events = multinomial_sample(&row_rates, total_events, &mut rng);
     let non_empty_rows = row_events.iter().filter(|&&events| events > 0).count();
-    if n.saturating_mul(non_empty_rows) < PARALLEL_PAIR_THRESHOLD {
+    if (x.len()).saturating_mul(non_empty_rows) < PARALLEL_PAIR_THRESHOLD {
+        let mut result = SampledNetwork::default();
         for (i, &t_i) in row_events.iter().enumerate() {
             append_multinomial_row(&mut result, i, t_i, y, self_loops, &mut rng);
         }
-        return result;
+        return Ok(result);
     }
 
     let chunks: Vec<SampledNetwork> = row_events
@@ -80,7 +100,72 @@ pub fn sample_strength_multinomial(
             local
         })
         .collect();
-    merge_samples(chunks)
+    Ok(merge_samples(chunks))
+}
+
+/// Validate the rate arrays and compute the row masses
+/// `R_i = x_i * Y_i` with `Y_i = Σ_{j allowed in row i} y_j`, using
+/// exclusive prefix and suffix sums so the loopless row mass never
+/// cancels catastrophically (`y_total − y_i` would).
+fn multinomial_row_rates(
+    x: &[f64],
+    y: &[f64],
+    self_loops: bool,
+) -> Result<Vec<f64>, CanonicalError> {
+    let n = x.len();
+    if n != y.len() {
+        return Err(CanonicalError::InvalidRates(
+            "x and y must have the same length".to_string(),
+        ));
+    }
+    for (name, rates) in [("x", x), ("y", y)] {
+        for (i, &v) in rates.iter().enumerate() {
+            if !v.is_finite() {
+                return Err(CanonicalError::InvalidRates(format!(
+                    "{name}[{i}] is not finite"
+                )));
+            }
+            if v < 0.0 {
+                return Err(CanonicalError::InvalidRates(format!(
+                    "{name}[{i}] is negative"
+                )));
+            }
+        }
+    }
+
+    // prefix[i] = Σ_{k<i} y_k, suffix[i] = Σ_{k>i} y_k.
+    let mut prefix = vec![0.0f64; n + 1];
+    for i in 0..n {
+        prefix[i + 1] = prefix[i] + y[i];
+    }
+    let mut suffix = vec![0.0f64; n + 1];
+    for i in (0..n).rev() {
+        suffix[i] = suffix[i + 1] + y[i];
+    }
+
+    let row_rates: Vec<f64> = x
+        .iter()
+        .enumerate()
+        .map(|(i, &xi)| {
+            let y_allowed = if self_loops {
+                // All columns allowed: the full y sum.
+                prefix[n]
+            } else {
+                // prefix[i] + suffix[i + 1] = Σ_{k≠i} y_k without the
+                // catastrophic `total − y_i` subtraction.
+                prefix[i] + suffix[i + 1]
+            }
+            .min(f64::MAX); // saturate before multiply; overflow handled below
+            xi * y_allowed
+        })
+        .collect();
+    if row_rates.iter().any(|r| !r.is_finite()) {
+        // Non-finite rate arithmetic: reject instead of falling back.
+        return Err(CanonicalError::InvalidRates(
+            "row rate arithmetic produced a non-finite value".to_string(),
+        ));
+    }
+    Ok(row_rates)
 }
 
 fn append_multinomial_row(

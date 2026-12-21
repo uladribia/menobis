@@ -11,6 +11,7 @@ from menobis.models.types import (
     StrengthDegreeFit,
     StrengthEdgesFit,
 )
+from menobis.models.validation import validate_hard_count, validate_rate_pair
 
 
 def _edge_table_from_lists(
@@ -583,8 +584,10 @@ def _sample_strength_multinomial(
     seed: int = 0,
 ) -> EdgeTable:
     """Multinomial sampling with node-factorized probabilities."""
+    x_valid, y_valid = validate_rate_pair(x, y)
+    total_valid = validate_hard_count(total_events, "total_events")
     sources, targets, occ_nums = _menobis.sample_strength_multinomial(
-        x.tolist(), y.tolist(), total_events, self_loops, seed
+        x_valid.tolist(), y_valid.tolist(), total_valid, self_loops, seed
     )
     return _edge_table_from_lists(sources, targets, occ_nums)
 
