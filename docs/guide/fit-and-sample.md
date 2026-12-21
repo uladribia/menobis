@@ -111,8 +111,12 @@ The total doubles exactly. Each fitted strength doubles **in expectation**.
 See the [multinomial law](../science/ensembles.md#canonical) for the variance.
 
 Use a converged Poisson strength fit with positive mass on allowed pairs
-whenever you request a positive total. A zero-mass fit currently returns
-an empty table even for a positive request.
+whenever you request a positive total. A zero-mass fit with a positive
+total raises a `ValueError` (the sampler never returns an empty table
+for a positive request); a zero total with valid inputs returns a typed
+empty table. `total_events` must be a nonnegative integer within the
+u64 range — exactly integral floats are accepted, booleans and
+fractions are rejected.
 
 ## Microcanonical
 

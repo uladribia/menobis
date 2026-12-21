@@ -30,8 +30,8 @@ Consequently the target support law is uniform among feasible supports.
 
 | Route | Support stage | Occupation stage |
 |---|---|---|
-| `EDGES_EVENTS` | Choose \(E\) allowed pairs uniformly without replacement. | Pair Gibbs with 20 initial sweeps followed by 5 sweeps. |
-| `DEGREE_EVENTS` | Build a support with the prescribed degrees and propose directed two-edge switches. | Pair Gibbs with the sweep settings supplied to the degree sampler. |
+| `EDGES_EVENTS` | Choose \(E\) allowed pairs uniformly without replacement (exclusion-aware rank decoding over frozen coordinates). | Shared allocation dispatcher: direct specials (`E=0`, `E=1`, `T=E`, saturated `B`, `W(1)` compositions, `B(2)` doubles) or pair Gibbs with the public sweep settings (defaults 50/10). |
+| `DEGREE_EVENTS` | Build a support with the prescribed degrees and propose the hold/cycle/switch mixture (1/20 hold, 1/20 alternating cycle, 18/20 switch). | Shared allocation dispatcher with the sweep settings supplied to the degree sampler. |
 
 Empty supports, a single occupied cell and \(T=E\) have deterministic
 occupations when feasible. Otherwise the initializer balances \(T\) across

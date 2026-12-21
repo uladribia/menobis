@@ -157,7 +157,7 @@ def test_generated_tables_have_single_line_headers() -> None:
 
 
 def test_generated_tables_describe_the_sampler_used_for_fixed_et() -> None:
-    """All three families use a uniform support and finite Gibbs allocation."""
+    """All three families use a uniform support and the shared dispatcher."""
     generated = DOCS_DIR / "_generated"
     for filename, prefix in (
         ("capabilities.md", "| microcanonical |"),
@@ -167,7 +167,7 @@ def test_generated_tables_describe_the_sampler_used_for_fixed_et() -> None:
         rows = [s for s in lines if s.startswith(prefix) and " edges_events |" in s]
         assert len(rows) == 3
         for row in rows:
-            assert "Gibbs" in row
+            assert "dispatcher" in row or "Gibbs" in row
             assert "exact direct" not in row.lower()
 
 

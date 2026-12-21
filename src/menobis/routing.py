@@ -548,6 +548,16 @@ def _fit_model(
         case Ensemble.CANONICAL if family != ModelFamily.ME:
             msg = "canonical ensemble supports only family=ME"
             raise UnsupportedModelCaseError(msg)
+        case Ensemble.CANONICAL if constraint in (
+            Constraint.DEGREE_EVENTS,
+            Constraint.EDGES_EVENTS,
+        ):
+            msg = (
+                f"canonical ensemble does not support constraint={constraint!r}; "
+                "supported: STRENGTH, STRENGTH_COST, STRENGTH_EDGES, "
+                "STRENGTH_DEGREE"
+            )
+            raise UnsupportedModelCaseError(msg)
         case Ensemble.GRAND_CANONICAL | Ensemble.CANONICAL:
             pass
         case _:

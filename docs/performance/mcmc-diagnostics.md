@@ -15,10 +15,10 @@ The current implementations have several known limits.
 
 | Route | What to check before interpreting frequencies |
 |---|---|
-| `EDGES_EVENTS` | The support is uniform. General occupation allocation uses finite pair Gibbs, even when Python reports `exact_direct`. |
-| `DEGREE_EVENTS` | Two-edge switches may leave the support frozen. Avoid [fixed pairs](../guide/fixed-pairs.md) on this route. |
-| `STRENGTH` | The default sweep length depends on the state and can change the limiting distribution. |
-| `STRENGTH_COST` | The same sweep rule affects cost estimation and sampling. Check the [cost fit](../guide/spatial-costs.md#microcanonical-hybrid-semantics) separately. |
+| `EDGES_EVENTS` | The support is uniform. The exactness label now follows the allocation method: `exact_direct` only for direct allocations, `exact_stationary_mcmc` for the finite Gibbs fallback. |
+| `DEGREE_EVENTS` | Two-edge switches alone may leave a support frozen. The support chain now mixes in an alternating-cycle branch; the disconnected triangle and period-two witnesses below remain reachable-limit examples. |
+| `STRENGTH` | Fixed (corrected) in 2026-12: every sweep applies the same power of the elementary kernel. |
+| `STRENGTH_COST` | The same fixed sweep applies to cost estimation and sampling. Check the [cost fit](../guide/spatial-costs.md#microcanonical-hybrid-semantics) separately. |
 | `STRENGTH_EDGES`, `STRENGTH_DEGREE` | Caps on auxiliary moves can make some feasible tables unreachable. |
 
 ## Sweep length
@@ -27,17 +27,18 @@ One **step** is a proposal, including rejections and holds. A **sweep**
 groups steps. For a step matrix \(P\) and target \(\pi\), stationarity means
 \(\pi P=\pi\). Any fixed number of steps preserves that identity.
 
-For fixed strengths the default sweep starts by counting occupied pairs
-\(E(x)\) in the current state \(x\). The observed transition is
+For fixed strengths the sweep length is now **fixed once per chain**:
+every sweep applies the same power of the elementary kernel
+\(L=\max\{1,2N,\min(T,A)\}\) (or the explicit `proposals_per_sweep`
+override), so \(\pi K=\pi\) holds exactly. The historical variable-length
+schedule below is retained as a clearly marked regression witness.
 
-\[
-K(x,y)=P^{L(x)}(x,y),\qquad L(x)=\max\{E(x),2N,1\}.
-\]
-
-Because rows of \(K\) can come from different powers of \(P\), the equality
-\(\pi K=\pi\) can fail. The same issue applies to the strength-cost chain.
-For the outer sweeps of fixed \((s,E)\) and \((s,k)\), the occupied-pair
-count is constant.
+!!! warning "Historical (pre-2026-12, revision ≤ 34c9110)"
+    The old default sweep started by counting occupied pairs \(E(x)\) in
+    the current state \(x\), giving
+    \(K(x,y)=P^{L(x)}(x,y)\) with \(L(x)=\max\{E(x),2N,1\}\). Because
+    rows of \(K\) came from different powers of \(P\), \(\pi K=\pi\)
+    could fail; burn-in could not fix it.
 
 **Small example.** Take B with two layers, four nodes, no diagonal, and
 in- and out-strengths all equal to three. There are 69 feasible tables.
@@ -52,12 +53,10 @@ and weight each by \(\prod_{ij}\binom{2}{t_{ij}}\). Construct \(P\) with the
 Form \(K\) row by row as above and solve \(\nu K=\nu\) with \(\sum_x\nu_x=1\).
 Here \(K^2\) is strictly positive, so the limiting law is unique.
 
-!!! warning "More burn-in cannot remove this bias"
-    Treat default fixed-strength frequencies with caution. The Rust
-    `McmcConfig.proposals_per_sweep` override allows a fixed count.
-    The Python arguments `burn_in_sweeps` and `sweeps_per_sample` control
-    the number of sweeps only. A fixed count resolves the sweep-length
-    issue. Connectivity and mixing still need separate checks.
+!!! note "Resolved"
+    The fixed schedule resolves the sweep-length bias. Connectivity and
+    mixing still need separate checks; the Python `burn_in_sweeps` and
+    `sweeps_per_sample` arguments control the number of sweeps only.
 
 ## Reachability and periodicity
 

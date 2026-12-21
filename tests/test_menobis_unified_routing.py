@@ -293,3 +293,54 @@ class TestFilterModel:
                 family=ModelFamily.ME,
                 constraint=Constraint.STRENGTH_COST,
             )
+
+
+class TestCanonicalRejectedSelectors:
+    """Canonical ensemble rejects event-count fits and samplers."""
+
+    @pytest.mark.parametrize(
+        "constraint", [Constraint.DEGREE_EVENTS, Constraint.EDGES_EVENTS]
+    )
+    def test_canonical_fit_rejects_event_constraints(self, constraint):
+        s_out = np.array([10.0, 20.0, 30.0])
+        s_in = np.array([15.0, 25.0, 20.0])
+        with pytest.raises(UnsupportedModelCaseError, match="canonical"):
+            fit_model(
+                ensemble=Ensemble.CANONICAL,
+                family=ModelFamily.ME,
+                constraint=constraint,
+                strength_out=s_out,
+                strength_in=s_in,
+            )
+
+    def test_canonical_sample_rejects_non_strength(self):
+        s_out = np.array([10.0, 20.0, 30.0])
+        s_in = np.array([15.0, 25.0, 20.0])
+        fit = fit_model(
+            family=ModelFamily.ME,
+            constraint=Constraint.STRENGTH,
+            strength_out=s_out,
+            strength_in=s_in,
+        )
+        with pytest.raises(UnsupportedModelCaseError, match="STRENGTH"):
+            sample_model(
+                ensemble=Ensemble.CANONICAL,
+                family=ModelFamily.ME,
+                constraint=Constraint.STRENGTH_EDGES,
+                fit=fit,
+                target_edges=5,
+                seed=1,
+            )
+
+    def test_canonical_rejects_non_me_family(self):
+        s_out = np.array([3.0, 5.0, 4.0])
+        s_in = np.array([4.0, 4.0, 4.0])
+        with pytest.raises(UnsupportedModelCaseError, match="family=ME"):
+            fit_model(
+                ensemble=Ensemble.CANONICAL,
+                family=ModelFamily.B,
+                constraint=Constraint.STRENGTH,
+                strength_out=s_out,
+                strength_in=s_in,
+                layers=2,
+            )
