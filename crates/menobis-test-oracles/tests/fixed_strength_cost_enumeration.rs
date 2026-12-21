@@ -172,7 +172,8 @@ fn constant_cost_does_not_affect_distribution() {
         StrengthTarget::with_costs(OccupationFamily::ME, &costs),
         domain,
         config,
-    );
+    )
+    .unwrap();
     // Set a large gamma
     let mut target = StrengthTarget::with_costs(OccupationFamily::ME, &costs);
     target.set_gamma(10.0);
@@ -212,7 +213,8 @@ fn zero_gamma_cost_equals_no_cost() {
         StrengthTarget::with_costs(OccupationFamily::ME, &costs),
         domain,
         config,
-    );
+    )
+    .unwrap();
     let no_cost = StrengthTarget::new(OccupationFamily::ME);
     let d1 = no_cost.delta_log_weight(0, 1, 2, 3).unwrap();
     let d2 = chain.target.delta_log_weight(0, 1, 2, 3).unwrap();
@@ -289,7 +291,8 @@ fn me_cost_enumeration_agreement_n2() {
                 self_loops: true,
             },
             mcmc_config,
-        );
+        )
+        .unwrap();
 
         chain.burn_in(&mut rng);
         let net = chain.sample(&mut rng);
@@ -339,7 +342,8 @@ fn assert_gamma_recovery(family: OccupationFamily, target_gamma: f64) {
         StrengthTarget::with_costs(family, &costs),
         domain,
         config,
-    );
+    )
+    .unwrap();
 
     let fit_config = FixedStrengthCostFitConfig {
         adaptation_sweeps: 200,

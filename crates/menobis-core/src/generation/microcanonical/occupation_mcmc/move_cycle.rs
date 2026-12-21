@@ -179,21 +179,56 @@ pub(crate) fn draw_cycle4_proposal(
         }
     };
 
-    // ---- 4. Build deltas (fixed direction per §22) ----
+    build_cycle4_proposal(state, target, domain, (a, b), (c, d))
+}
+
+/// Number of valid second cells for first cell `(a, b)`.
+///
+/// Inclusion–exclusion over occupied pairs: `m − row_occ[a] − col_occ[b] + 1`
+/// (the only occupied pair counted in both its row and its column is
+/// `(a, b)` itself).
+#[inline]
+fn valid_partner_count(state: &StrengthState, a: u64, b: u64, m: usize) -> i64 {
+    m as i64 - state.row_occ_count[a as usize] as i64 - state.col_occ_count[b as usize] as i64 + 1
+}
+
+/// Deterministic proposal builder shared by the random draw and the
+/// exhaustive enumeration.
+///
+/// Builds the fixed-direction 4-cycle on the occupied-cell pair
+/// `(a, b), (c, d)` (rows `a != c`, columns `b != d`), validates the
+/// rectangle and computes the exact forward/reverse proposal
+/// log-probabilities (§23).  Consumes no randomness, so calling it from
+/// [`draw_cycle4_proposal`] leaves the RNG stream identical to the
+/// pre-refactor kernel.
+fn build_cycle4_proposal(
+    state: &StrengthState,
+    target: &StrengthTarget,
+    domain: &PairDomain,
+    first: (u64, u64),
+    second: (u64, u64),
+) -> Option<Cycle4Proposal> {
+    let (a, b) = first;
+    let (c, d) = second;
+    let m = state.occupied_count();
+    let v_ab = valid_partner_count(state, a, b, m);
+    let v_cd = valid_partner_count(state, c, d, m);
+
+    // ---- Build deltas (fixed direction per §22) ----
     let deltas = build_four_cell(a, c, b, d);
 
-    // ---- 5. Read current occupations of the four cells ----
+    // ---- Read current occupations of the four cells ----
     let old_ab = state.get(a, b);
     let old_cd = state.get(c, d);
     let old_ad = state.get(a, d);
     let old_cb = state.get(c, b);
 
-    // ---- 6. Validate all four cells ----
+    // ---- Validate all four cells ----
     if !validate_four_cell(state, target, domain, &deltas) {
         return None;
     }
 
-    // ---- 7. Proposed occupations ----
+    // ---- Proposed occupations ----
     // Bounds are guaranteed by validate_four_cell, so checked arithmetic
     // is safe.
     let new_ab = old_ab.checked_sub(1).unwrap();
@@ -201,10 +236,7 @@ pub(crate) fn draw_cycle4_proposal(
     let new_ad = old_ad.checked_add(1).unwrap();
     let new_cb = old_cb.checked_add(1).unwrap();
 
-    // ---- 8. Hastings proposal log-ratio (§23) ----
-    let v_cd =
-        m as i64 - state.row_occ_count[c as usize] as i64 - state.col_occ_count[d as usize] as i64
-            + 1;
+    // ---- Hastings proposal log-ratio (§23) ----
     if v_cd <= 0 {
         return None;
     }
@@ -267,6 +299,90 @@ pub(crate) fn draw_cycle4_proposal(
     })
 }
 
+/// Exhaustive enumeration of the elementary 4-cycle proposal law.
+///
+/// Deterministically enumerates every ordered (first cell, second cell)
+/// draw the random proposal can make from `state` and groups them into
+/// the resulting unordered rectangles:
+///
+/// - [`Cycle4ProposalLaw::proposals`] — every valid rectangle with its
+///   exact elementary proposal probability `q(x → y) = (1/v₁ + 1/v₂)/m`
+///   (both draw orderings combined; mathematically
+///   `exp(log_q_forward)`);
+/// - [`Cycle4ProposalLaw::invalid_first_choice_mass`] — mass of first
+///   cells with no valid second cell (always a hold);
+/// - [`Cycle4ProposalLaw::invalid_rectangle_mass`] — mass of ordered
+///   draws whose rectangle validation fails (always a hold).
+///
+/// With the Metropolis acceptance from [`log_alpha_with_extra`], the
+/// full elementary kernel row is `P[x][y] = Σ q·α` and the remaining
+/// mass `1 − Σ q·α` is the hold (diagonal) probability.
+///
+/// Testing/oracle API: exposes the transition law without randomness so
+/// exhaustive small-fiber checks can verify detailed balance and
+/// stationarity exactly.
+pub struct Cycle4ProposalLaw {
+    /// Every valid rectangle with its exact elementary proposal
+    /// probability (both draw orderings combined).
+    pub proposals: Vec<(Cycle4Proposal, f64)>,
+    /// Mass of first-cell choices with no valid second cell.
+    pub invalid_first_choice_mass: f64,
+    /// Mass of ordered draws whose rectangle validation fails.
+    pub invalid_rectangle_mass: f64,
+}
+
+/// Enumerate the elementary proposal law from `state` (see
+/// [`Cycle4ProposalLaw`]).
+pub fn enumerate_cycle4_law(
+    state: &StrengthState,
+    target: &StrengthTarget,
+    domain: &PairDomain,
+) -> Cycle4ProposalLaw {
+    let m = state.occupied_count();
+    if m < 2 {
+        return Cycle4ProposalLaw {
+            proposals: Vec::new(),
+            invalid_first_choice_mass: 1.0,
+            invalid_rectangle_mass: 0.0,
+        };
+    }
+
+    let occupied = state.occupied_pairs();
+    let mut proposals: Vec<(Cycle4Proposal, f64)> = Vec::new();
+    let mut invalid_first_choice_mass = 0.0;
+    let mut invalid_rectangle_mass = 0.0;
+
+    for (i, &(a, b)) in occupied.iter().enumerate() {
+        let v_ab = valid_partner_count(state, a, b, m);
+        if v_ab <= 0 {
+            invalid_first_choice_mass += 1.0 / m as f64;
+            continue;
+        }
+        for &(c, d) in occupied[i + 1..].iter() {
+            if c == a || d == b {
+                continue;
+            }
+            let v_cd = valid_partner_count(state, c, d, m);
+            debug_assert!(v_cd >= 1);
+            let q = (1.0 / v_ab as f64 + 1.0 / v_cd as f64) / m as f64;
+            match build_cycle4_proposal(state, target, domain, (a, b), (c, d)) {
+                Some(proposal) => proposals.push((proposal, q)),
+                None => {
+                    // Rectangle validation fails for both draw orderings.
+                    invalid_rectangle_mass +=
+                        1.0 / (m as f64 * v_ab as f64) + 1.0 / (m as f64 * v_cd as f64);
+                }
+            }
+        }
+    }
+
+    Cycle4ProposalLaw {
+        proposals,
+        invalid_first_choice_mass,
+        invalid_rectangle_mass,
+    }
+}
+
 /// Shared Metropolis log-ratio evaluator (§12.3).
 ///
 /// `log_alpha = Δlog π_family + log q_reverse − log q_forward + extra_log_weight`
@@ -281,7 +397,10 @@ pub(crate) fn draw_cycle4_proposal(
 /// Returns `None` only if the family target rejects a cell change (`Held`
 /// for the caller); `validate_four_cell` inside the draw prevents this for
 /// every proposal this function receives.
-pub(crate) fn log_alpha_with_extra(
+///
+/// Public so the test-oracle crate can evaluate the exact production
+/// acceptance for exhaustive small-fiber kernel checks.
+pub fn log_alpha_with_extra(
     proposal: &Cycle4Proposal,
     target: &StrengthTarget,
     extra_log_weight: f64,

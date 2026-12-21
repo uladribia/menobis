@@ -66,23 +66,81 @@ pub struct FixedStrengthChain<'a> {
     pub domain: PairDomain,
     pub config: McmcConfig,
     pub counters: McmcCounters,
+    /// Proposals attempted by every sweep, resolved once at construction
+    /// so each sweep applies the same power of the elementary kernel
+    /// (unbiased observation schedule).
+    resolved_proposals_per_sweep: usize,
 }
 
 impl<'a> FixedStrengthChain<'a> {
     /// Create a new chain from a pre-built state.
+    ///
+    /// Resolves the per-sweep proposal count once, before any sweep:
+    ///
+    /// - an explicit positive override is used unchanged;
+    /// - `None` resolves to `L = max(1, 2N, min(T, A))` where `N` is the
+    ///   node count, `T` the residual total strength (checked sum) and
+    ///   `A` the admissible-pair count of the residual domain. This is a
+    ///   conservative fixed upper bound on the former adaptive count
+    ///   `max(occupied_pairs, 2N, 1)`, independent of initial state and
+    ///   seed;
+    /// - an explicit zero override is rejected.
+    ///
+    /// The resolved count is frozen for the chain's lifetime: changing
+    /// the target (e.g., a new gamma) leaves it untouched.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FixedStrengthError::InvalidConfig`] for an unsupported
+    /// configuration (explicit zero override) or on checked-arithmetic
+    /// overflow in the resolution inputs.
     pub fn new(
         state: StrengthState,
         target: StrengthTarget<'a>,
         domain: PairDomain,
         config: McmcConfig,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, FixedStrengthError> {
+        config
+            .validate()
+            .map_err(FixedStrengthError::InvalidConfig)?;
+
+        let node_count = state.node_count;
+        let total_strength = state
+            .out_strengths
+            .iter()
+            .try_fold(0u128, |acc, &s| acc.checked_add(u128::from(s)))
+            .ok_or_else(|| {
+                FixedStrengthError::InvalidConfig(
+                    "residual total strength overflowed u128".to_string(),
+                )
+            })?;
+        let total_strength = usize::try_from(total_strength).map_err(|_| {
+            FixedStrengthError::InvalidConfig(
+                "residual total strength does not fit usize".to_string(),
+            )
+        })?;
+        let admissible_pairs = domain.admissible_pair_count();
+
+        let resolved_proposals_per_sweep = match config.proposals_per_sweep {
+            Some(override_count) => override_count,
+            None => {
+                let twice_nodes = node_count.checked_mul(2).ok_or_else(|| {
+                    FixedStrengthError::InvalidConfig(
+                        "twice the node count overflowed usize".to_string(),
+                    )
+                })?;
+                1.max(twice_nodes).max(total_strength.min(admissible_pairs))
+            }
+        };
+
+        Ok(Self {
             state,
             target,
             domain,
             config,
             counters: McmcCounters::new(),
-        }
+            resolved_proposals_per_sweep,
+        })
     }
 
     /// Replace the target (e.g., with a new gamma after fitting).
@@ -107,18 +165,21 @@ impl<'a> FixedStrengthChain<'a> {
 
     /// Perform one sweep.
     ///
-    /// One sweep consists of `proposals_per_sweep` proposals, where
-    /// `proposals_per_sweep = max(occupied_pairs, 2 * node_count, 1)`.
+    /// Every sweep attempts exactly `resolved_proposals_per_sweep`
+    /// proposals, counting invalid moves, holds and rejections alike —
+    /// never only accepted moves. The count is resolved once at chain
+    /// construction and is independent of the current state, the initial
+    /// state and the seed, so each sweep applies the same power of the
+    /// elementary kernel (unbiased observation schedule).
     pub fn sweep(&mut self, rng: &mut impl rand::Rng) {
-        let n = self.state.node_count;
-        let occupied = self.state.occupied_count();
-        let per_sweep = self
-            .config
-            .proposals_per_sweep
-            .unwrap_or_else(|| occupied.max(2 * n).max(1));
-        for _ in 0..per_sweep {
+        for _ in 0..self.resolved_proposals_per_sweep {
             self.step(rng);
         }
+    }
+
+    /// The resolved per-sweep proposal count (see [`Self::new`]).
+    pub fn proposals_per_sweep(&self) -> usize {
+        self.resolved_proposals_per_sweep
     }
 
     /// Run burn-in: perform `burn_in_sweeps` sweeps.
@@ -465,7 +526,7 @@ pub fn sample_fixed_strength(
     let (_, _, _) = repair_state(&mut state, &problem, &mut rng)?;
 
     let target = StrengthTarget::new(family);
-    let mut chain = FixedStrengthChain::new(state, target, problem.domain, config);
+    let mut chain = FixedStrengthChain::new(state, target, problem.domain, config)?;
     chain.burn_in(&mut rng);
     let network = chain.sample(&mut rng);
 
@@ -496,7 +557,7 @@ pub fn sample_fixed_strength_with_cost<'a>(
     let (_, _, _) = repair_state(&mut state, &problem, &mut rng)?;
 
     let target = StrengthTarget::with_costs(family, costs);
-    let chain = FixedStrengthChain::new(state, target, problem.domain, config);
+    let chain = FixedStrengthChain::new(state, target, problem.domain, config)?;
 
     Ok(chain)
 }
@@ -531,7 +592,7 @@ pub fn sample_fixed_strength_bench(
     // Phase 3: MCMC burn-in + thinning.
     let target = StrengthTarget::new(family);
     let sweeps = config.sweeps_per_sample.max(1);
-    let mut chain = FixedStrengthChain::new(state, target, problem.domain, config);
+    let mut chain = FixedStrengthChain::new(state, target, problem.domain, config)?;
     let t0 = Instant::now();
     chain.burn_in(&mut rng);
     for _ in 0..sweeps {
@@ -598,7 +659,8 @@ pub fn sample_fixed_strength_with_cost_bench(
     // Phase 3: Cost chain preparation.
     let target = StrengthTarget::with_costs(family, costs);
     let sweeps = config.sweeps_per_sample.max(1);
-    let mut chain = FixedStrengthChain::new(state, target, problem.domain, config);
+    let mut chain = FixedStrengthChain::new(state, target, problem.domain, config)
+        .map_err(FixedStrengthCostError::FixedStrength)?;
 
     // Phase 4: Gamma fitting.
     let t0 = Instant::now();
@@ -815,7 +877,7 @@ mod tests {
             )
             .unwrap();
             let state = StrengthState::new(prob.domain.node_count(), table);
-            FixedStrengthChain::new(state, target, prob.domain, config)
+            FixedStrengthChain::new(state, target, prob.domain, config).unwrap()
         };
 
         assert!((chain.target.gamma() - 0.0).abs() < 1e-12);
