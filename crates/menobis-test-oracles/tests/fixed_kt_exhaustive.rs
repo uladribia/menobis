@@ -107,6 +107,7 @@ fn exhaustive_support_uniformity_for_4_cycle() {
             },
             self_loops: false,
             admissible_pairs: None,
+            excluded_pairs: None,
         };
         let result = sample_fixed_kt_core(OccupationFamily::ME, &out, &inp, 4, &config).unwrap();
         let mut edges: EdgeList = result

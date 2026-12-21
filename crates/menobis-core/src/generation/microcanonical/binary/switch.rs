@@ -12,6 +12,7 @@
 
 use rand::Rng;
 
+use super::domain::SupportDomain;
 use super::state::DegreeSupportState;
 
 /// Outcome of a single switch step.
@@ -34,7 +35,7 @@ pub fn directed_switch_step(
     state: &mut DegreeSupportState,
     self_loops: bool,
     rng: &mut impl Rng,
-    admissible_pairs: Option<&[(u64, u64)]>,
+    domain: SupportDomain<'_>,
 ) -> SwitchOutcome {
     let m = state.edge_count();
     if m < 2 {
@@ -84,11 +85,9 @@ pub fn directed_switch_step(
         return SwitchOutcome::Hold;
     }
 
-    // 5. Mask validity (admissible-pair restriction)
-    if let Some(admissible) = admissible_pairs {
-        if !admissible.contains(&cand_1) || !admissible.contains(&cand_2) {
-            return SwitchOutcome::Hold;
-        }
+    // 5. Domain validity (allowlist / frozen-pair exclusions)
+    if !domain.is_admissible(cand_1.0, cand_1.1) || !domain.is_admissible(cand_2.0, cand_2.1) {
+        return SwitchOutcome::Hold;
     }
 
     // 6. Apply the switch
@@ -120,7 +119,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(42);
 
         for _ in 0..100 {
-            directed_switch_step(&mut state, false, &mut rng, None);
+            directed_switch_step(&mut state, false, &mut rng, SupportDomain::unrestricted());
             assert_eq!(state.out_degree_sequence(), out_before);
             #[cfg(debug_assertions)]
             state.debug_validate();
@@ -134,7 +133,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(42);
 
         for _ in 0..100 {
-            directed_switch_step(&mut state, false, &mut rng, None);
+            directed_switch_step(&mut state, false, &mut rng, SupportDomain::unrestricted());
             assert_eq!(state.edge_count(), m);
         }
     }
@@ -145,7 +144,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(42);
 
         for _ in 0..100 {
-            directed_switch_step(&mut state, false, &mut rng, None);
+            directed_switch_step(&mut state, false, &mut rng, SupportDomain::unrestricted());
             for &(src, tgt) in &state.edges {
                 assert_ne!(src, tgt, "self-loop found");
             }
@@ -158,7 +157,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(42);
 
         for _ in 0..100 {
-            directed_switch_step(&mut state, false, &mut rng, None);
+            directed_switch_step(&mut state, false, &mut rng, SupportDomain::unrestricted());
             let mut pairs = state.edges.clone();
             pairs.sort_unstable();
             pairs.dedup();
@@ -171,7 +170,7 @@ mod tests {
         let mut state = DegreeSupportState::new(3, vec![(0, 1)], false);
         let mut rng = StdRng::seed_from_u64(42);
         assert_eq!(
-            directed_switch_step(&mut state, false, &mut rng, None),
+            directed_switch_step(&mut state, false, &mut rng, SupportDomain::unrestricted()),
             SwitchOutcome::Hold
         );
     }
@@ -186,7 +185,7 @@ mod tests {
 
         // Run many steps — the chain should stay within valid states.
         for _ in 0..500 {
-            directed_switch_step(&mut state, false, &mut rng, None);
+            directed_switch_step(&mut state, false, &mut rng, SupportDomain::unrestricted());
             assert_eq!(state.edge_count(), 3);
             assert_eq!(state.out_degree_sequence(), vec![1, 1, 1]);
         }
@@ -202,7 +201,7 @@ mod tests {
         // Run enough steps to ensure the switch proposal is accepted.
         let mut saw_self_loop = false;
         for _ in 0..200 {
-            directed_switch_step(&mut state, true, &mut rng, None);
+            directed_switch_step(&mut state, true, &mut rng, SupportDomain::unrestricted());
             if state.edges.iter().any(|(s, t)| s == t) {
                 saw_self_loop = true;
                 break;
@@ -222,7 +221,12 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(42);
 
         for _ in 0..200 {
-            directed_switch_step(&mut state, false, &mut rng, Some(&admissible));
+            directed_switch_step(
+                &mut state,
+                false,
+                &mut rng,
+                SupportDomain::from_allowed(&admissible),
+            );
             // Every edge must be in the admissible set
             for &(src, tgt) in &state.edges {
                 assert!(

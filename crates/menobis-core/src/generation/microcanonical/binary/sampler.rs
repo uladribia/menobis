@@ -9,6 +9,7 @@ use rand::Rng;
 use rand::SeedableRng;
 
 use super::diagnostics::{self, DegreeHeterogeneity, FixedDegreeDiagnostics, RepresentationMode};
+use super::domain::SupportDomain;
 use super::errors::FixedKTError;
 use super::initializer::greedy_directed_initialize;
 use super::state::DegreeSupportState;
@@ -88,18 +89,9 @@ impl FixedDegreeChain {
     }
 
     /// Perform one MCMC step (one directed double-edge switch proposal).
-    pub fn step(
-        &mut self,
-        rng: &mut impl Rng,
-        admissible_pairs: Option<&[(u64, u64)]>,
-    ) -> SwitchOutcome {
+    pub fn step(&mut self, rng: &mut impl Rng, domain: SupportDomain<'_>) -> SwitchOutcome {
         self.diagnostics.mcmc.proposals += 1;
-        let outcome = directed_switch_step(
-            &mut self.state,
-            self.config.self_loops,
-            rng,
-            admissible_pairs,
-        );
+        let outcome = directed_switch_step(&mut self.state, self.config.self_loops, rng, domain);
         match outcome {
             SwitchOutcome::Switched => {
                 self.diagnostics.mcmc.accepted += 1;
@@ -113,18 +105,18 @@ impl FixedDegreeChain {
     }
 
     /// Perform one sweep (E proposal attempts).
-    pub fn sweep(&mut self, rng: &mut impl Rng, admissible_pairs: Option<&[(u64, u64)]>) {
+    pub fn sweep(&mut self, rng: &mut impl Rng, domain: SupportDomain<'_>) {
         let m = self.state.edge_count().max(1);
         for _ in 0..m {
-            self.step(rng, admissible_pairs);
+            self.step(rng, domain);
         }
     }
 
     /// Run burn-in.
-    pub fn burn_in(&mut self, rng: &mut impl Rng, admissible_pairs: Option<&[(u64, u64)]>) {
+    pub fn burn_in(&mut self, rng: &mut impl Rng, domain: SupportDomain<'_>) {
         let sweeps = self.config.burn_in_sweeps.max(1);
         for _ in 0..sweeps {
-            self.sweep(rng, admissible_pairs);
+            self.sweep(rng, domain);
         }
     }
 
@@ -133,11 +125,11 @@ impl FixedDegreeChain {
     pub fn sample_support(
         &mut self,
         rng: &mut impl Rng,
-        admissible_pairs: Option<&[(u64, u64)]>,
+        domain: SupportDomain<'_>,
     ) -> &[(u64, u64)] {
         let sweeps = self.config.sweeps_per_sample.max(1);
         for _ in 0..sweeps {
-            self.sweep(rng, admissible_pairs);
+            self.sweep(rng, domain);
         }
         &self.state.edges
     }
@@ -163,7 +155,7 @@ pub fn sample_fixed_degree_support(
     in_degrees: &[u32],
     self_loops: bool,
     config: &FixedDegreeMcmcConfig,
-    admissible_pairs: Option<&[(u64, u64)]>,
+    domain: SupportDomain<'_>,
 ) -> Result<(DegreeSupportState, FixedDegreeDiagnostics), FixedKTError> {
     let n = out_degrees.len();
     if n == 0 {
@@ -175,12 +167,21 @@ pub fn sample_fixed_degree_support(
     // Heterogeneity classification
     let het = diagnostics::classify_heterogeneity(out_degrees, in_degrees);
 
-    // Complement mode decision
-    let (work_out, work_in, repr, _work_e) =
-        diagnostics::maybe_complement(out_degrees, in_degrees, self_loops);
+    // Complement mode decision: disabled for restricted domains, whose
+    // dense complement is not the original problem's complement.
+    let (work_out, work_in, repr, _work_e) = if domain.is_restricted() {
+        (
+            out_degrees.to_vec(),
+            in_degrees.to_vec(),
+            RepresentationMode::Direct,
+            out_degrees.iter().map(|&d| d as usize).sum(),
+        )
+    } else {
+        diagnostics::maybe_complement(out_degrees, in_degrees, self_loops)
+    };
 
     // Initialize
-    let state = greedy_directed_initialize(&work_out, &work_in, self_loops, admissible_pairs)?;
+    let state = greedy_directed_initialize(&work_out, &work_in, self_loops, domain)?;
 
     // Build chain
     let effective_config = FixedDegreeMcmcConfig {
@@ -198,10 +199,10 @@ pub fn sample_fixed_degree_support(
     let mut rng = rand::rngs::StdRng::seed_from_u64(config.seed);
 
     // Burn in
-    chain.burn_in(&mut rng, admissible_pairs);
+    chain.burn_in(&mut rng, domain);
 
     // Sample (one after burn-in)
-    chain.sample_support(&mut rng, admissible_pairs);
+    chain.sample_support(&mut rng, domain);
 
     // If complement mode, invert back to original representation
     if repr == RepresentationMode::Complement {
@@ -250,7 +251,9 @@ mod tests {
             proposals_per_sweep: None,
             self_loops: false,
         };
-        let (state, diag) = sample_fixed_degree_support(&out, &inp, false, &config, None).unwrap();
+        let (state, diag) =
+            sample_fixed_degree_support(&out, &inp, false, &config, SupportDomain::unrestricted())
+                .unwrap();
         assert_eq!(state.edge_count(), 4);
         assert_eq!(state.out_degree_sequence(), out);
         assert!(diag.acceptance_rate() >= 0.0);
@@ -272,7 +275,9 @@ mod tests {
             proposals_per_sweep: None,
             self_loops: false,
         };
-        let (state, _diag) = sample_fixed_degree_support(&out, &inp, false, &config, None).unwrap();
+        let (state, _diag) =
+            sample_fixed_degree_support(&out, &inp, false, &config, SupportDomain::unrestricted())
+                .unwrap();
         assert_eq!(state.edge_count(), n - 1);
         assert_eq!(state.out_degree_sequence(), out);
     }
@@ -292,7 +297,9 @@ mod tests {
             proposals_per_sweep: None,
             self_loops: false,
         };
-        let (state, diag) = sample_fixed_degree_support(&out, &inp, false, &config, None).unwrap();
+        let (state, diag) =
+            sample_fixed_degree_support(&out, &inp, false, &config, SupportDomain::unrestricted())
+                .unwrap();
         assert_eq!(state.edge_count(), n * (n - 1) - n);
         assert_eq!(diag.representation, RepresentationMode::Complement);
     }
@@ -308,8 +315,12 @@ mod tests {
             proposals_per_sweep: None,
             self_loops: false,
         };
-        let (state_a, _) = sample_fixed_degree_support(&out, &inp, false, &config, None).unwrap();
-        let (state_b, _) = sample_fixed_degree_support(&out, &inp, false, &config, None).unwrap();
+        let (state_a, _) =
+            sample_fixed_degree_support(&out, &inp, false, &config, SupportDomain::unrestricted())
+                .unwrap();
+        let (state_b, _) =
+            sample_fixed_degree_support(&out, &inp, false, &config, SupportDomain::unrestricted())
+                .unwrap();
         assert_eq!(state_a.edges, state_b.edges);
     }
 
@@ -327,7 +338,9 @@ mod tests {
             proposals_per_sweep: None,
             self_loops: true,
         };
-        let (state, _diag) = sample_fixed_degree_support(&out, &inp, true, &config, None).unwrap();
+        let (state, _diag) =
+            sample_fixed_degree_support(&out, &inp, true, &config, SupportDomain::unrestricted())
+                .unwrap();
         assert_eq!(state.edge_count(), 2);
         assert_eq!(state.out_degree_sequence(), out);
         // Verify in-degrees (computed via scan)
@@ -359,7 +372,7 @@ mod tests {
         // between {(0,0),(1,1)} and {(0,1),(1,0)} freely.
         let mut self_loop_encountered = false;
         for _ in 0..200 {
-            chain.step(&mut rng, None);
+            chain.step(&mut rng, SupportDomain::unrestricted());
             assert_eq!(chain.state.edge_count(), 2);
             assert_eq!(chain.state.out_degree_sequence(), vec![1u32, 1]);
             if chain.state.edges.iter().any(|(s, t)| s == t) {
@@ -390,7 +403,7 @@ mod tests {
         let mut chain = FixedDegreeChain::new(state, config);
         let mut rng = rand::rngs::StdRng::seed_from_u64(42);
         for _ in 0..500 {
-            chain.step(&mut rng, None);
+            chain.step(&mut rng, SupportDomain::unrestricted());
             assert_eq!(chain.state.edge_count(), 2);
             assert_eq!(chain.state.out_degree_sequence(), vec![1u32, 1]);
             // The chain with self_loops=false should never have self-loops
@@ -416,7 +429,9 @@ mod tests {
             proposals_per_sweep: None,
             self_loops: true,
         };
-        let (state, diag) = sample_fixed_degree_support(&out, &inp, true, &config, None).unwrap();
+        let (state, diag) =
+            sample_fixed_degree_support(&out, &inp, true, &config, SupportDomain::unrestricted())
+                .unwrap();
         assert_eq!(diag.representation, RepresentationMode::Complement);
         assert_eq!(state.edge_count(), 6); // 9 - 3 = 6
                                            // After complement inversion out_adjacency is cleared, so compute

@@ -8,6 +8,7 @@
 //! 5. Pair occupations with support → build `SampledNetwork`.
 
 use super::super::super::output::SampledNetwork;
+use super::domain::SupportDomain;
 use super::errors::FixedKTError;
 use super::feasibility::DirectedDegreeSequence;
 use super::sampler::{sample_fixed_degree_support, FixedDegreeMcmcConfig};
@@ -21,9 +22,13 @@ use crate::OccNum;
 pub struct FixedKTConfig {
     pub mcmc: FixedDegreeMcmcConfig,
     pub self_loops: bool,
-    /// Optional admissible-pair list for masked support (fixed-pair residualization).
+    /// Optional admissible-pair list for masked support (allowlist).
     /// When `Some`, the support sampler restricts to these ordered pairs.
     pub admissible_pairs: Option<Vec<(u64, u64)>>,
+    /// Optional excluded coordinates (every frozen pair coordinate).
+    /// Composed with any allowlist; the support never uses an excluded
+    /// pair.
+    pub excluded_pairs: Option<Vec<(u64, u64)>>,
 }
 
 impl FixedKTConfig {
@@ -32,6 +37,15 @@ impl FixedKTConfig {
             mcmc,
             self_loops,
             admissible_pairs: None,
+            excluded_pairs: None,
+        }
+    }
+
+    /// The support domain implied by this configuration.
+    fn support_domain(&self) -> SupportDomain<'_> {
+        SupportDomain {
+            allowed: self.admissible_pairs.as_deref(),
+            excluded: self.excluded_pairs.as_deref(),
         }
     }
 }
@@ -104,7 +118,7 @@ pub fn sample_fixed_kt_core(
         &seq.in_degrees,
         config.self_loops,
         &config.mcmc,
-        config.admissible_pairs.as_deref(),
+        config.support_domain(),
     )?;
 
     // ---- Steps 3-4: Allocate occupations ----
@@ -160,6 +174,7 @@ mod tests {
             },
             self_loops: false,
             admissible_pairs: None,
+            excluded_pairs: None,
         };
         let result = sample_fixed_kt_core(OccupationFamily::ME, &out, &inp, 8, &config).unwrap();
         assert_eq!(result.sources.len(), 4);
@@ -191,6 +206,7 @@ mod tests {
             },
             self_loops: false,
             admissible_pairs: None,
+            excluded_pairs: None,
         };
         let t = (n as OccNum - 1) * 3;
         let result = sample_fixed_kt_core(OccupationFamily::ME, &out, &inp, t, &config).unwrap();
@@ -217,6 +233,7 @@ mod tests {
             },
             self_loops: false,
             admissible_pairs: None,
+            excluded_pairs: None,
         };
         let result =
             sample_fixed_kt_core(OccupationFamily::B { layers: 4 }, &out, &inp, 6, &config)
@@ -239,6 +256,7 @@ mod tests {
             },
             self_loops: false,
             admissible_pairs: None,
+            excluded_pairs: None,
         };
         let result =
             sample_fixed_kt_core(OccupationFamily::W { layers: 2 }, &out, &inp, 10, &config)
@@ -270,6 +288,7 @@ mod tests {
             },
             self_loops: false,
             admissible_pairs: None,
+            excluded_pairs: None,
         };
         let a = sample_fixed_kt_core(OccupationFamily::ME, &out, &inp, 8, &config).unwrap();
         let b = sample_fixed_kt_core(OccupationFamily::ME, &out, &inp, 8, &config).unwrap();
@@ -296,6 +315,7 @@ mod tests {
             },
             self_loops: true,
             admissible_pairs: None,
+            excluded_pairs: None,
         };
         let result = sample_fixed_kt_core(OccupationFamily::ME, &out, &inp, 2, &config).unwrap();
         assert_eq!(result.sources.len(), 2);
@@ -326,6 +346,7 @@ mod tests {
             },
             self_loops: true,
             admissible_pairs: None,
+            excluded_pairs: None,
         };
         let result = sample_fixed_kt_core(OccupationFamily::ME, &out, &inp, 5, &config).unwrap();
         assert_eq!(result.sources.len(), 3);

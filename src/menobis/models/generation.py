@@ -647,10 +647,22 @@ def _sample_degree_events_fixed_kt(
     self_loops: bool = False,
     burn_in_sweeps: int = 50,
     sweeps_per_sample: int = 10,
+    excluded_source: list[int] | None = None,
+    excluded_target: list[int] | None = None,
 ) -> EdgeTable:
-    """Sample microcanonical DEGREE_EVENTS via MCMC support + occupation allocator."""
+    """Sample microcanonical DEGREE_EVENTS via MCMC support + occupation allocator.
+
+    ``excluded_source``/``excluded_target`` carry the frozen coordinates
+    that must leave the free support domain (all of them, positive or
+    zero occupation).
+    """
     import menobis._menobis as _menobis
 
+    excluded_src = [] if excluded_source is None else excluded_source
+    excluded_tgt = [] if excluded_target is None else excluded_target
+    if len(excluded_src) != len(excluded_tgt):
+        msg = "excluded_source and excluded_target must have the same length"
+        raise ValueError(msg)
     sources, targets, occ_nums = _menobis.sample_degree_events_fixed_kt(
         family,
         degree_out,
@@ -661,12 +673,99 @@ def _sample_degree_events_fixed_kt(
         sweeps_per_sample,
         seed,
         self_loops,
+        excluded_src,
+        excluded_tgt,
     )
     return EdgeTable(
         source=np.asarray(sources, dtype=np.uint64),
         target=np.asarray(targets, dtype=np.uint64),
         occ_num=np.asarray(occ_nums, dtype=np.uint64),
     )
+
+
+def _sample_fixed_et_edges_events_fused(
+    *,
+    family: str,
+    node_count: int,
+    total_edges: int,
+    total_events: int,
+    layers: int = 1,
+    self_loops: bool = True,
+    fixed_source: list[int],
+    fixed_target: list[int],
+    fixed_occnum: list[int],
+    burn_in_sweeps: int = 50,
+    sweeps_per_sample: int = 10,
+    seed: int = 0,
+) -> EdgeTable:
+    """Exact microcanonical fixed-(E,T) sampler with frozen pairs.
+
+    Rust normalizes and residualizes the frozen pairs exactly once,
+    samples the residual over the excluded domain, and merges the
+    positive fixed pairs back with collision rejection and full-output
+    verification against the original hard inputs.
+    """
+    sources, targets, occ_nums = _menobis.sample_fixed_et_edges_events(
+        family,
+        node_count,
+        total_edges,
+        total_events,
+        layers,
+        self_loops,
+        fixed_source,
+        fixed_target,
+        fixed_occnum,
+        burn_in_sweeps,
+        sweeps_per_sample,
+        seed,
+    )
+    return _edge_table_from_lists(sources, targets, occ_nums)
+
+
+def _merge_fixed_residual(
+    residual: EdgeTable,
+    fixed_source: NDArray[np.uint64],
+    fixed_target: NDArray[np.uint64],
+    fixed_occnum: NDArray[np.uint64],
+) -> EdgeTable:
+    """Merge positive fixed pairs into a residual table deterministically.
+
+    Zero fixed occupations are dropped, collisions are rejected (never
+    summed away), and the merged table is sorted by ``(source, target)``.
+    """
+    positive = fixed_occnum > 0
+    fixed_src_pos = fixed_source[positive]
+    fixed_tgt_pos = fixed_target[positive]
+    fixed_occ_pos = fixed_occnum[positive]
+
+    if len(residual) == 0:
+        return EdgeTable(
+            source=fixed_src_pos, target=fixed_tgt_pos, occ_num=fixed_occ_pos
+        )
+
+    residual_keys = np.column_stack(
+        [residual.source.astype(np.int64), residual.target.astype(np.int64)]
+    )
+    fixed_keys = np.column_stack(
+        [fixed_src_pos.astype(np.int64), fixed_tgt_pos.astype(np.int64)]
+    )
+    if len(fixed_keys) > 0:
+        # Collision check: a residual coordinate on a frozen pair means a
+        # domain leak in the sampler, never a mergeable duplicate.
+        overlap = np.any(
+            np.all(residual_keys[:, None, :] == fixed_keys[None, :, :], axis=2),
+            axis=1,
+        )
+        if overlap.any():
+            s, t = residual_keys[np.argmax(overlap)]
+            msg = f"residual network collision on frozen pair ({int(s)}, {int(t)})"
+            raise ValueError(msg)
+
+    source = np.concatenate([residual.source, fixed_src_pos])
+    target = np.concatenate([residual.target, fixed_tgt_pos])
+    occ_num = np.concatenate([residual.occ_num, fixed_occ_pos])
+    order = np.lexsort((target.astype(np.int64), source.astype(np.int64)))
+    return EdgeTable(source=source[order], target=target[order], occ_num=occ_num[order])
 
 
 def _sample_model_router(

@@ -5,6 +5,7 @@
 
 pub mod core;
 pub mod diagnostics;
+pub mod domain;
 pub mod errors;
 pub mod feasibility;
 pub mod initializer;

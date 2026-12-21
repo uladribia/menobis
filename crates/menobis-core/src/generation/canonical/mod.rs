@@ -23,9 +23,7 @@ pub enum CanonicalError {
     InvalidRates(String),
     /// A positive total was requested but the admissible rate mass is
     /// zero or non-finite, so no valid distribution exists.
-    #[error(
-        "zero or non-finite admissible rate mass for total_events = {total_events}"
-    )]
+    #[error("zero or non-finite admissible rate mass for total_events = {total_events}")]
     ZeroRateMass {
         /// The requested positive total.
         total_events: u64,
@@ -75,7 +73,7 @@ pub fn sample_strength_multinomial(
         // Valid inputs and zero total: typed empty table.
         return Ok(SampledNetwork::default());
     }
-    if !(total_rate > 0.0) || !total_rate.is_finite() {
+    if total_rate <= 0.0 || !total_rate.is_finite() {
         return Err(CanonicalError::ZeroRateMass { total_events });
     }
 

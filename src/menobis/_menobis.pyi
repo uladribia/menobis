@@ -222,6 +222,22 @@ def sample_degree_events_fixed_kt(
     sweeps_per_sample: int,
     seed: int,
     self_loops: bool,
+    excluded_sources: list[int],
+    excluded_targets: list[int],
+) -> tuple[list[int], list[int], list[int]]: ...
+def sample_fixed_et_edges_events(
+    family: str,
+    node_count: int,
+    total_edges: int,
+    total_events: int,
+    layers: int,
+    self_loops: bool,
+    fixed_sources: list[int],
+    fixed_targets: list[int],
+    fixed_occnums: list[int],
+    burn_in_sweeps: int,
+    sweeps_per_sample: int,
+    seed: int,
 ) -> tuple[list[int], list[int], list[int]]: ...
 def bench_fixed_strength(
     family: str,

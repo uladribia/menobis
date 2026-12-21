@@ -125,6 +125,7 @@ fn route_factorized(
             },
             self_loops: config.self_loops,
             admissible_pairs: None,
+            excluded_pairs: None,
         };
         return sample_fixed_kt_core(problem.family, out, in_, total, &kt_config)
             .map_err(|e| MicrocanonicalError::Backend(e.to_string()));

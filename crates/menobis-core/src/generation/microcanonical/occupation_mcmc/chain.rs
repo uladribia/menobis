@@ -254,10 +254,17 @@ fn init_state(
 /// The residual domain excludes every fixed coordinate, so merged output
 /// coordinates are unique without downstream deduplication (§25).  Zero-
 /// occupation fixed pairs are dropped (they never appear in output).
-pub(crate) fn merge_fixed_pairs(
+/// A residual occupation on a fixed coordinate is a sampler/domain error
+/// and is rejected, never summed away or deduplicated.
+///
+/// # Errors
+///
+/// Returns [`FixedStrengthError::InvalidResidual`] when the residual
+/// network contains a coordinate that is also a fixed pair (collision).
+pub fn merge_fixed_pairs(
     residual: SampledNetwork,
     fixed_pairs: &[(u64, u64, OccNum)],
-) -> SampledNetwork {
+) -> Result<SampledNetwork, FixedStrengthError> {
     let mut all: Vec<(u64, u64, OccNum)> =
         Vec::with_capacity(residual.sources.len() + fixed_pairs.len());
     for &(s, t, o) in fixed_pairs {
@@ -273,11 +280,19 @@ pub(crate) fn merge_fixed_pairs(
         ));
     }
     all.sort_unstable();
-    SampledNetwork {
+    for window in all.windows(2) {
+        if window[0].0 == window[1].0 && window[0].1 == window[1].1 {
+            return Err(FixedStrengthError::InvalidResidual(format!(
+                "residual network collision on fixed pair ({}, {})",
+                window[0].0, window[0].1
+            )));
+        }
+    }
+    Ok(SampledNetwork {
         sources: all.iter().map(|&(s, _, _)| s).collect(),
         targets: all.iter().map(|&(_, t, _)| t).collect(),
         occ_nums: all.iter().map(|&(_, _, o)| o).collect(),
-    }
+    })
 }
 
 /// One-shot fixed-strength + fixed-occupied-pair-count sampling (§26).
@@ -420,7 +435,7 @@ pub fn sample_fixed_strength_edges_bench(
 
     // ---- Exact-E residual network + merge fixed pairs ----
     let residual_network = state.to_sampled_network();
-    let network = merge_fixed_pairs(residual_network, &fixed_pairs);
+    let network = merge_fixed_pairs(residual_network, &fixed_pairs)?;
 
     Ok((
         network,
@@ -1327,7 +1342,7 @@ pub fn sample_fixed_strength_degree_bench(
 
     // ---- Final residual network + merge fixed pairs + full validation (§26) ----
     let residual_network = state.to_sampled_network();
-    let network = merge_fixed_pairs(residual_network, &fixed_pairs);
+    let network = merge_fixed_pairs(residual_network, &fixed_pairs)?;
     validate_fixed_sk_output(
         &network,
         n,

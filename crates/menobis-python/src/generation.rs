@@ -289,8 +289,18 @@ pub(crate) fn sample_degree_events_fixed_kt(
     sweeps_per_sample: usize,
     seed: u64,
     self_loops: bool,
+    excluded_sources: Vec<u64>,
+    excluded_targets: Vec<u64>,
 ) -> PyResult<(Vec<u64>, Vec<u64>, Vec<u64>)> {
     use menobis_core::model::family::OccupationFamily;
+
+    if excluded_sources.len() != excluded_targets.len() {
+        return Err(PyValueError::new_err(
+            "excluded_sources and excluded_targets must have the same length",
+        ));
+    }
+    let excluded_pairs: Vec<(u64, u64)> =
+        excluded_sources.into_iter().zip(excluded_targets).collect();
 
     let config = CoreFixedKTConfig {
         mcmc: CoreFixedDegreeMcmcConfig {
@@ -302,6 +312,7 @@ pub(crate) fn sample_degree_events_fixed_kt(
         },
         self_loops,
         admissible_pairs: None,
+        excluded_pairs: Some(excluded_pairs),
     };
     let result = match family {
         "ME" => core_sample_fixed_kt(
@@ -348,6 +359,169 @@ pub(crate) fn sample_strength_multinomial(
     let edges = core_sample_strength_multinomial(&x, &y, total_events, self_loops, seed)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok((edges.sources, edges.targets, edges.occ_nums))
+}
+
+/// Exact microcanonical fixed-(E,T) sampler with frozen pairs.
+///
+/// Rust normalizes and residualizes the frozen pairs exactly once:
+/// redundant zero occupations on forbidden diagonals are dropped, every
+/// frozen coordinate leaves the free domain, residual (E,T) are checked
+/// for feasibility, the residual is sampled over the excluded domain
+/// (sparse rank draws, no dense candidate list), and positive fixed
+/// pairs are merged back with collision rejection. The full output is
+/// verified against the original hard inputs.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sample_fixed_et_edges_events(
+    family: &str,
+    node_count: usize,
+    total_edges: usize,
+    total_events: u64,
+    layers: u32,
+    self_loops: bool,
+    fixed_sources: Vec<u64>,
+    fixed_targets: Vec<u64>,
+    fixed_occnums: Vec<u64>,
+    burn_in_sweeps: usize,
+    sweeps_per_sample: usize,
+    seed: u64,
+) -> PyResult<(Vec<u64>, Vec<u64>, Vec<u64>)> {
+    use menobis_core::constraints::fixed_pairs::{compute_fixed_contributions, FixedPairs};
+    use menobis_core::generation::microcanonical::conditional::fixed_et;
+    use menobis_core::generation::microcanonical::mcmc::McmcConfig;
+    use menobis_core::model::family::OccupationFamily;
+    use menobis_core::OccNum;
+
+    let family_enum = match family {
+        "ME" => OccupationFamily::ME,
+        "B" => OccupationFamily::B { layers },
+        "W" => OccupationFamily::W { layers },
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown family: {other}. Use ME, B, or W"
+            )))
+        }
+    };
+
+    if fixed_sources.len() != fixed_targets.len() || fixed_sources.len() != fixed_occnums.len() {
+        return Err(PyValueError::new_err(
+            "fixed_sources, fixed_targets, fixed_occnums must have the same length",
+        ));
+    }
+
+    // Redundant zero occupations on forbidden diagonals are dropped; a
+    // positive forbidden loop remains an error (FixedPairs::new).
+    let fixed_triples: Vec<(u64, u64, OccNum)> = fixed_sources
+        .iter()
+        .zip(fixed_targets.iter())
+        .zip(fixed_occnums.iter())
+        .map(|((&s, &t), &o)| (s, t, o))
+        .filter(|&(s, t, o)| !(o == 0 && !self_loops && s == t))
+        .collect();
+    let fixed = match FixedPairs::new(
+        node_count,
+        self_loops,
+        &fixed_triples.iter().map(|&(s, _, _)| s).collect::<Vec<_>>(),
+        &fixed_triples.iter().map(|&(_, t, _)| t).collect::<Vec<_>>(),
+        &fixed_triples.iter().map(|&(_, _, o)| o).collect::<Vec<_>>(),
+    ) {
+        Ok(f) => f,
+        Err(e) => return Err(PyValueError::new_err(format!("invalid fixed pairs: {e}"))),
+    };
+    let fixed_ref = &fixed;
+    let contributions = compute_fixed_contributions(node_count, fixed_ref, None);
+
+    let e_res = total_edges
+        .checked_sub(contributions.total_edges as usize)
+        .ok_or_else(|| {
+            PyValueError::new_err(format!(
+                "fixed pairs contribute E={} which exceeds requested E={total_edges}",
+                contributions.total_edges
+            ))
+        })?;
+    let t_res = total_events
+        .checked_sub(contributions.total_events)
+        .ok_or_else(|| {
+            PyValueError::new_err(format!(
+                "fixed pairs contribute T={} which exceeds requested T={total_events}",
+                contributions.total_events
+            ))
+        })?;
+    if (e_res == 0) != (t_res == 0) {
+        return Err(PyValueError::new_err(format!(
+            "inconsistent residual (E,T) = ({e_res},{t_res}): both must be zero or both positive"
+        )));
+    }
+    if e_res > t_res as usize {
+        return Err(PyValueError::new_err(format!(
+            "residual total ({t_res}) < residual edges ({e_res})"
+        )));
+    }
+    if let Some(max) = family_enum.max_occupation() {
+        let capacity = max.saturating_mul(e_res as OccNum);
+        if t_res > capacity {
+            return Err(PyValueError::new_err(format!(
+                "residual total {t_res} exceeds B capacity {max} × {e_res} = {capacity}"
+            )));
+        }
+    }
+
+    // Every frozen coordinate leaves the free domain.
+    let excluded: Vec<(u64, u64)> = fixed
+        .sources
+        .iter()
+        .zip(fixed.targets.iter())
+        .map(|(&s, &t)| (s, t))
+        .collect();
+
+    let mcmc = McmcConfig::new(burn_in_sweeps, sweeps_per_sample, seed);
+    let sample_result = match family_enum {
+        OccupationFamily::ME => fixed_et::sample_me_fixed_et_excluded_with_config(
+            node_count, self_loops, &excluded, e_res, t_res, &mcmc,
+        ),
+        OccupationFamily::B { .. } => fixed_et::sample_b_fixed_et_excluded_with_config(
+            node_count,
+            self_loops,
+            layers as OccNum,
+            &excluded,
+            e_res,
+            t_res,
+            &mcmc,
+        ),
+        OccupationFamily::W { .. } => fixed_et::sample_w_fixed_et_excluded_with_config(
+            node_count,
+            self_loops,
+            layers as OccNum,
+            &excluded,
+            e_res,
+            t_res,
+            &mcmc,
+        ),
+    };
+    let residual_network = match sample_result {
+        Ok(net) => net,
+        Err(e) => return Err(PyValueError::new_err(e.to_string())),
+    };
+
+    let merged =
+        match menobis_core::generation::microcanonical::occupation_mcmc::chain::merge_fixed_pairs(
+            residual_network,
+            &fixed_triples,
+        ) {
+            Ok(net) => net,
+            Err(e) => return Err(PyValueError::new_err(e.to_string())),
+        };
+
+    // Full output must reproduce the original hard inputs exactly.
+    let merged_edges = merged.sources.len();
+    let merged_total: OccNum = merged.occ_nums.iter().sum();
+    if merged_edges != total_edges || merged_total != total_events {
+        return Err(PyValueError::new_err(format!(
+            "merged output E={merged_edges}, T={merged_total} != requested E={total_edges}, T={total_events}"
+        )));
+    }
+
+    Ok((merged.sources, merged.targets, merged.occ_nums))
 }
 
 /// Sample from the microcanonical fixed-strength + fixed-edge-count
@@ -519,6 +693,26 @@ pub(crate) fn sample_fixed_strength_degree(
     }
 }
 
+/// Merge positive fixed pairs back into a sampled residual network via the
+/// shared core [`merge_fixed_pairs`] (zero fixed occupations dropped,
+/// collisions rejected, deterministic order).
+pub(crate) fn merge_fixed_into_network(
+    network: menobis_core::generation::output::SampledNetwork,
+    fixed_sources: &[u64],
+    fixed_targets: &[u64],
+    fixed_occnums: &[u64],
+) -> PyResult<menobis_core::generation::output::SampledNetwork> {
+    use menobis_core::generation::microcanonical::occupation_mcmc::chain::merge_fixed_pairs;
+
+    let fixed_triples: Vec<(u64, u64, u64)> = fixed_sources
+        .iter()
+        .zip(fixed_targets.iter())
+        .zip(fixed_occnums.iter())
+        .map(|((&s, &t), &o)| (s, t, o))
+        .collect();
+    merge_fixed_pairs(network, &fixed_triples).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
 /// Sample from the microcanonical fixed-strength ensemble.
 ///
 /// Always uses the generic 4-cycle Metropolis MCMC backend on the
@@ -590,24 +784,12 @@ pub(crate) fn sample_fixed_strength(
         Ok(mut network) => {
             // Merge fixed pairs back into the sampled residual network.
             if has_fixed {
-                let mut all: Vec<(u64, u64, u64)> = fixed_sources
-                    .iter()
-                    .zip(fixed_targets.iter())
-                    .zip(fixed_occnums.iter())
-                    .map(|((&s, &t), &o)| (s, t, o))
-                    .collect();
-                all.extend(
-                    network
-                        .sources
-                        .iter()
-                        .zip(network.targets.iter())
-                        .zip(network.occ_nums.iter())
-                        .map(|((&s, &t), &o)| (s, t, o)),
-                );
-                all.sort_unstable();
-                network.sources = all.iter().map(|&(s, _, _)| s).collect();
-                network.targets = all.iter().map(|&(_, t, _)| t).collect();
-                network.occ_nums = all.iter().map(|&(_, _, o)| o).collect();
+                network = merge_fixed_into_network(
+                    network,
+                    &fixed_sources,
+                    &fixed_targets,
+                    &fixed_occnums,
+                )?;
             }
             Ok((network.sources, network.targets, network.occ_nums))
         }
@@ -692,24 +874,12 @@ pub(crate) fn bench_fixed_strength(
         Ok((mut network, metrics)) => {
             // Merge fixed pairs back into the sampled residual network.
             if has_fixed {
-                let mut all: Vec<(u64, u64, u64)> = fixed_sources
-                    .iter()
-                    .zip(fixed_targets.iter())
-                    .zip(fixed_occnums.iter())
-                    .map(|((&s, &t), &o)| (s, t, o))
-                    .collect();
-                all.extend(
-                    network
-                        .sources
-                        .iter()
-                        .zip(network.targets.iter())
-                        .zip(network.occ_nums.iter())
-                        .map(|((&s, &t), &o)| (s, t, o)),
-                );
-                all.sort_unstable();
-                network.sources = all.iter().map(|&(s, _, _)| s).collect();
-                network.targets = all.iter().map(|&(_, t, _)| t).collect();
-                network.occ_nums = all.iter().map(|&(_, _, o)| o).collect();
+                network = merge_fixed_into_network(
+                    network,
+                    &fixed_sources,
+                    &fixed_targets,
+                    &fixed_occnums,
+                )?;
             }
             Ok((
                 network.sources,
@@ -896,27 +1066,8 @@ pub(crate) fn sample_fixed_strength_with_cost(
     // Merge fixed pairs back into the sampled residual network.
     let mut network = chain.sample(&mut rng);
     if has_fixed {
-        let fixed_src: Vec<u64> = fixed_sources;
-        let fixed_tgt: Vec<u64> = fixed_targets;
-        let fixed_occ: Vec<u64> = fixed_occnums;
-        let mut all: Vec<(u64, u64, u64)> = fixed_src
-            .iter()
-            .zip(fixed_tgt.iter())
-            .zip(fixed_occ.iter())
-            .map(|((&s, &t), &o)| (s, t, o))
-            .collect();
-        all.extend(
-            network
-                .sources
-                .iter()
-                .zip(network.targets.iter())
-                .zip(network.occ_nums.iter())
-                .map(|((&s, &t), &o)| (s, t, o)),
-        );
-        all.sort_unstable();
-        network.sources = all.iter().map(|&(s, _, _)| s).collect();
-        network.targets = all.iter().map(|&(_, t, _)| t).collect();
-        network.occ_nums = all.iter().map(|&(_, _, o)| o).collect();
+        network =
+            merge_fixed_into_network(network, &fixed_sources, &fixed_targets, &fixed_occnums)?;
     }
 
     Ok((
@@ -1076,24 +1227,12 @@ pub(crate) fn bench_fixed_strength_with_cost(
         Ok((mut network, metrics)) => {
             // Merge fixed pairs back into the sampled residual network.
             if has_fixed {
-                let mut all: Vec<(u64, u64, u64)> = fixed_sources
-                    .iter()
-                    .zip(fixed_targets.iter())
-                    .zip(fixed_occnums.iter())
-                    .map(|((&s, &t), &o)| (s, t, o))
-                    .collect();
-                all.extend(
-                    network
-                        .sources
-                        .iter()
-                        .zip(network.targets.iter())
-                        .zip(network.occ_nums.iter())
-                        .map(|((&s, &t), &o)| (s, t, o)),
-                );
-                all.sort_unstable();
-                network.sources = all.iter().map(|&(s, _, _)| s).collect();
-                network.targets = all.iter().map(|&(_, t, _)| t).collect();
-                network.occ_nums = all.iter().map(|&(_, _, o)| o).collect();
+                network = merge_fixed_into_network(
+                    network,
+                    &fixed_sources,
+                    &fixed_targets,
+                    &fixed_occnums,
+                )?;
             }
             Ok((
                 network.sources,
