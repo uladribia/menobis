@@ -363,15 +363,18 @@ def _sample_strength_fixed_strength_cost_mcmc(
         sources,
         targets,
         occ_nums,
-        gamma,
-        exp_cost,
-        se,
-        converged,
-        obs_cost,
-        residual,
-        props,
-        accs,
-        iterations,
+        (
+            gamma,
+            exp_cost,
+            se,
+            converged,
+            obs_cost,
+            residual,
+            props,
+            accs,
+            iterations,
+            fixed_cost,
+        ),
     ) = _menobis.sample_fixed_strength_with_cost(
         family,
         s_out,
@@ -403,6 +406,9 @@ def _sample_strength_fixed_strength_cost_mcmc(
     )
     diagnostics = StrengthCostDiagnostics(
         gamma=float(gamma),
+        # Residual-scale estimate; the detailed public level publishes the
+        # full-scale expectation as
+        # expected_cost = expected_cost_estimate + fixed_cost.
         expected_cost_estimate=float(exp_cost),
         expected_cost_standard_error=float(se),
         observed_cost=float(obs_cost),
@@ -411,6 +417,7 @@ def _sample_strength_fixed_strength_cost_mcmc(
         iterations=int(iterations),
         proposals=int(props),
         accepted=int(accs),
+        fixed_cost=float(fixed_cost),
     )
     return edges, diagnostics
 

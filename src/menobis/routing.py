@@ -382,6 +382,13 @@ def sample_model_detailed(
 
     # Build diagnostics, including gamma-fit info when available.
     if sc_diagnostics is not None:
+        # Full-scale decomposition: the Rust estimate is residual-only and
+        # observed_cost is full, so publish expected_cost on the observed
+        # scale and derive the residual on that same scale.
+        expected_residual = sc_diagnostics.expected_cost_estimate
+        fixed_cost = sc_diagnostics.fixed_cost
+        expected_full = expected_residual + fixed_cost
+        cost_residual = abs(expected_full - sc_diagnostics.observed_cost)
         diagnostics = SamplingDiagnostics(
             method=method,
             exactness=exactness,
@@ -389,10 +396,12 @@ def sample_model_detailed(
             accepted=sc_diagnostics.accepted,
             proposals=sc_diagnostics.proposals,
             gamma=sc_diagnostics.gamma,
-            expected_cost=sc_diagnostics.expected_cost_estimate,
+            expected_cost=expected_full,
             expected_cost_standard_error=sc_diagnostics.expected_cost_standard_error,
+            expected_residual_cost=expected_residual,
+            fixed_cost=fixed_cost,
             observed_cost=sc_diagnostics.observed_cost,
-            cost_residual=sc_diagnostics.residual,
+            cost_residual=cost_residual,
             converged=sc_diagnostics.converged,
         )
     else:

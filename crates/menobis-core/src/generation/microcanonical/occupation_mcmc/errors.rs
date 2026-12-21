@@ -145,6 +145,11 @@ pub enum FixedStrengthCostError {
         fixed: f64,
         residual: f64,
     },
+    /// The gamma fit produced no finite cost estimate at all.
+    NoUsableEstimate {
+        /// Bisection iterations performed.
+        iterations: usize,
+    },
     /// Wraps a non-cost [`FixedStrengthError`].
     FixedStrength(FixedStrengthError),
 }
@@ -193,6 +198,12 @@ impl fmt::Display for FixedStrengthCostError {
                 residual,
             } => {
                 write!(f, "cost residual mismatch: total {total:.6e} != fixed {fixed:.6e} + residual {residual:.6e}")
+            }
+            Self::NoUsableEstimate { iterations } => {
+                write!(
+                    f,
+                    "gamma fit produced no finite cost estimate after {iterations} iterations"
+                )
             }
             Self::FixedStrength(e) => write!(f, "fixed-strength error: {e}"),
         }

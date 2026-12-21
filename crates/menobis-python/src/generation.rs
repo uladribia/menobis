@@ -5,19 +5,24 @@ use super::*;
 
 /// Return type of `sample_fixed_strength_with_cost`: sampled network plus
 /// gamma-fit diagnostics.
+type StrengthCostDiagnosticsTuple = (
+    f64,   // gamma
+    f64,   // expected cost estimate (residual scale)
+    f64,   // standard error
+    bool,  // converged
+    f64,   // observed cost (full scale)
+    f64,   // residual
+    u64,   // proposals
+    u64,   // accepted
+    usize, // iterations
+    f64,   // fixed-pair cost (full scale)
+);
+
 type StrengthCostSample = (
-    Vec<u64>, // sources
-    Vec<u64>, // targets
-    Vec<u64>, // occ_nums
-    f64,      // gamma
-    f64,      // expected cost estimate
-    f64,      // standard error
-    bool,     // converged
-    f64,      // observed cost
-    f64,      // residual
-    u64,      // proposals
-    u64,      // accepted
-    usize,    // iterations
+    Vec<u64>,                     // sources
+    Vec<u64>,                     // targets
+    Vec<u64>,                     // occ_nums
+    StrengthCostDiagnosticsTuple, // gamma-fit diagnostics
 );
 
 /// Exact ME microcanonical sampler with fixed (E,T) on an explicit
@@ -1074,15 +1079,20 @@ pub(crate) fn sample_fixed_strength_with_cost(
         network.sources,
         network.targets,
         network.occ_nums,
-        fit_result.gamma,
-        fit_result.expected_cost_estimate,
-        fit_result.expected_cost_standard_error,
-        fit_result.converged,
-        fit_result.observed_cost,
-        fit_result.residual,
-        fit_result.mcmc_proposals,
-        fit_result.mcmc_accepted,
-        fit_result.iterations,
+        (
+            fit_result.gamma,
+            // Residual-scale estimate (lower-level semantics retained).
+            fit_result.expected_cost_estimate,
+            fit_result.expected_cost_standard_error,
+            fit_result.converged,
+            fit_result.observed_cost,
+            fit_result.residual,
+            fit_result.mcmc_proposals,
+            fit_result.mcmc_accepted,
+            fit_result.iterations,
+            // Fixed-pair cost (full-scale decomposition).
+            fit_result.fixed_cost,
+        ),
     ))
 }
 

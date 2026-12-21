@@ -266,8 +266,11 @@ class SamplingDiagnostics:
     message: str | None = None
     # Strength-cost gamma-fit diagnostics (microcanonical only).
     gamma: float | None = None
+    # Full-scale expected cost: expected_residual_cost + fixed_cost.
     expected_cost: float | None = None
     expected_cost_standard_error: float | None = None
+    expected_residual_cost: float | None = None
+    fixed_cost: float | None = None
     observed_cost: float | None = None
     cost_residual: float | None = None
     converged: bool | None = None

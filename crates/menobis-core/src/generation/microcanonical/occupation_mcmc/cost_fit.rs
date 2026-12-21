@@ -84,6 +84,27 @@ impl Default for FixedStrengthCostFitConfig {
     }
 }
 
+/// Whether a gamma-fit estimate qualifies for convergence (plan task 3c).
+///
+/// An estimate qualifies iff its mean, residual and SE are finite, the
+/// SE is nonnegative, the residual is within tolerance and the
+/// confidence-multiplier-scaled SE is within tolerance.
+#[must_use]
+pub fn estimate_qualifies(
+    mean: f64,
+    standard_error: f64,
+    residual: f64,
+    tolerance: f64,
+    confidence_multiplier: f64,
+) -> bool {
+    mean.is_finite()
+        && standard_error.is_finite()
+        && residual.is_finite()
+        && standard_error >= 0.0
+        && residual <= tolerance
+        && confidence_multiplier * standard_error <= tolerance
+}
+
 /// Result of the gamma fitting procedure.
 #[derive(Clone, Debug)]
 pub struct FixedStrengthCostFitResult {
@@ -418,14 +439,22 @@ pub fn fit_gamma<'a>(
         low = -1e-6;
     }
 
-    let mut best_gamma = 0.0;
-    let mut best_residual = f64::MAX;
-    let mut best_mu = 0.0;
-    let mut best_se = 0.0;
-    let mut best_samples = Vec::new();
-    let mut converged = false;
+    // Residual tolerance (existing semantics).
+    let tol =
+        (config.absolute_cost_tolerance).max(config.relative_cost_tolerance * residual_obs.abs());
 
+    let qualifies = |mu: f64, se: f64, residual: f64| -> bool {
+        estimate_qualifies(mu, se, residual, tol, config.confidence_multiplier)
+    };
+    let finite = |mu: f64, se: f64, residual: f64| -> bool {
+        mu.is_finite() && se.is_finite() && residual.is_finite()
+    };
+
+    // Best finite candidate by residual, kept as one complete iteration
+    // (gamma, mean, SE and samples never combined across iterations).
+    let mut best: Option<(f64, f64, f64, f64, Vec<f64>)> = None;
     let mut iteration_count = 0;
+
     for _iteration in 0..config.max_iterations {
         iteration_count += 1;
         let gamma_mid = (low + high) / 2.0;
@@ -466,24 +495,20 @@ pub fn fit_gamma<'a>(
         let se = batch_means_se(&samples, config.batch_count);
         let residual = (mu - residual_obs).abs();
 
-        // Track best.
-        if residual < best_residual {
-            best_gamma = gamma_mid;
-            best_residual = residual;
-            best_mu = mu;
-            best_se = se;
-            best_samples = samples;
+        // A qualifying current estimate is retained as that complete
+        // iteration and stops the search immediately.
+        if qualifies(mu, se, residual) {
+            best = Some((gamma_mid, mu, se, residual, samples));
+            break;
         }
 
-        // Check convergence on the BEST estimate found so far (the current
-        // iteration's residual fluctuates with Monte Carlo noise; the best
-        // residual is more stable).  Both residual and SE must be within
-        // tolerance.
-        let tol = (config.absolute_cost_tolerance)
-            .max(config.relative_cost_tolerance * residual_obs.abs());
-        if best_residual <= tol && config.confidence_multiplier * best_se <= tol {
-            converged = true;
-            break;
+        // Otherwise keep the best finite candidate by residual.
+        if finite(mu, se, residual)
+            && best
+                .as_ref()
+                .map_or(true, |&(_, _, _, best_res, _)| residual < best_res)
+        {
+            best = Some((gamma_mid, mu, se, residual, samples));
         }
 
         // Update bracket: expected cost decreases with gamma.
@@ -495,12 +520,22 @@ pub fn fit_gamma<'a>(
             high = gamma_mid;
         }
 
-        // If bracket collapsed, use the best found so far.
+        // Bracket collapse alone must not set converged; fall through to
+        // the best candidate for reporting.
         if (high - low).abs() < 1e-15 {
-            converged = true;
             break;
         }
     }
+
+    let Some((best_gamma, best_mu, best_se, best_residual, best_samples)) = best else {
+        return Err(FixedStrengthCostError::NoUsableEstimate {
+            iterations: iteration_count,
+        });
+    };
+    // Convergence reflects estimate quality, never bracket collapse alone:
+    // a qualifying retained iteration (or a qualifying best candidate,
+    // e.g. a deterministic zero-residual case) marks the fit converged.
+    let converged = qualifies(best_mu, best_se, best_residual);
 
     // Compute differential counters.
     let mcmc_proposals = chain.counters.proposals;

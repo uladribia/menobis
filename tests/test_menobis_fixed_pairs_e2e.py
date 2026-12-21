@@ -165,6 +165,95 @@ def test_strength_frozen_pairs_recovers_constraints(
     _assert_frozen_reproduced(sample, frozen)
 
 
+def test_strength_cost_full_scale_diagnostics(network, constraints, frozen) -> None:
+    """Cost diagnostics are published on the full (observed) scale.
+
+    expected_cost = expected_residual_cost + fixed_cost exactly, and
+    cost_residual = |expected_cost - observed_cost|; the observed cost
+    and the fit counters keep their existing semantics (fit-only).
+    """
+    from menobis.routing import sample_model_detailed
+
+    coord_x = network.x
+    coord_y = network.y
+
+    # Observed total cost from the witness network under Euclidean cost.
+    dist = np.hypot(
+        coord_x[:, None] - coord_x[None, :],
+        coord_y[:, None] - coord_y[None, :],
+    )
+    observed_total_cost = float(
+        sum(
+            float(o) * dist[int(s), int(t)]
+            for s, t, o in zip(
+                network.edges.source,
+                network.edges.target,
+                network.edges.occ_num,
+                strict=True,
+            )
+        )
+    )
+
+    result = sample_model_detailed(
+        ensemble=Ensemble.MICROCANONICAL,
+        family=ModelFamily.ME,
+        constraint=Constraint.STRENGTH_COST,
+        strength_out=constraints.strength_out,
+        strength_in=constraints.strength_in,
+        coord_x=coord_x,
+        coord_y=coord_y,
+        target_cost=observed_total_cost,
+        self_loops=SELF_LOOPS,
+        known_source=frozen[0],
+        known_target=frozen[1],
+        known_occnum=frozen[2],
+        seed=19,
+        # A honest SE criterion needs enough estimation samples; the
+        # defaults are tight for a single draw.
+        estimation_sweeps=200,
+        samples_per_iteration=20,
+        relative_cost_tolerance=0.01,
+    )
+    diagnostics = result.diagnostics
+    assert diagnostics is not None
+    assert diagnostics.gamma is not None
+    expected_residual = diagnostics.expected_residual_cost
+    fixed_cost = diagnostics.fixed_cost
+    expected_full = diagnostics.expected_cost
+    observed_cost = diagnostics.observed_cost
+    se = diagnostics.expected_cost_standard_error
+    assert expected_residual is not None
+    assert fixed_cost is not None
+    assert expected_full is not None
+    assert observed_cost is not None
+    assert se is not None
+    # Full-scale decomposition is exact by construction.
+    assert expected_full == expected_residual + fixed_cost
+    assert diagnostics.cost_residual is not None
+    assert diagnostics.cost_residual == abs(expected_full - observed_cost)
+    assert observed_cost == pytest.approx(observed_total_cost)
+    assert fixed_cost >= 0.0
+    assert se >= 0.0
+    assert diagnostics.converged
+    # Fit counters are labeled fit-only and nonnegative.
+    proposals = diagnostics.proposals
+    accepted = diagnostics.accepted
+    assert proposals is not None and proposals >= 0
+    assert accepted is not None and accepted >= 0
+    # The sampled network preserves the strengths exactly (hard constraint).
+    observed_out = np.bincount(
+        result.edges.source.astype(np.int64),
+        weights=result.edges.occ_num.astype(np.float64),
+        minlength=25,
+    )
+    np.testing.assert_allclose(
+        observed_out,
+        np.asarray(constraints.strength_out, dtype=np.float64),
+        rtol=0,
+        atol=0,
+    )
+
+
 def test_partial_fixed_arrays_rejected(constraints) -> None:
     """Known arrays must be supplied together or not at all."""
     with pytest.raises(ValueError, match="together"):
