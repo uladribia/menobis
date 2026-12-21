@@ -288,3 +288,30 @@ def test_positive_frozen_loop_rejected() -> None:
             known_occnum=np.array([2], dtype=np.uint64),
             seed=1,
         )
+
+
+def test_simple_and_detailed_calls_match_same_seed(network, constraints) -> None:
+    """sample_model and sample_model_detailed agree exactly on one seed."""
+    from menobis.routing import sample_model_detailed
+
+    sample = sample_model(
+        ensemble=Ensemble.MICROCANONICAL,
+        family=ModelFamily.ME,
+        constraint=Constraint.STRENGTH,
+        strength_out=constraints.strength_out,
+        strength_in=constraints.strength_in,
+        self_loops=SELF_LOOPS,
+        seed=23,
+    )
+    detailed = sample_model_detailed(
+        ensemble=Ensemble.MICROCANONICAL,
+        family=ModelFamily.ME,
+        constraint=Constraint.STRENGTH,
+        strength_out=constraints.strength_out,
+        strength_in=constraints.strength_in,
+        self_loops=SELF_LOOPS,
+        seed=23,
+    )
+    np.testing.assert_array_equal(sample.source, detailed.edges.source)
+    np.testing.assert_array_equal(sample.target, detailed.edges.target)
+    np.testing.assert_array_equal(sample.occ_num, detailed.edges.occ_num)

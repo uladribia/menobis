@@ -201,12 +201,13 @@ impl FixedDegreeChain {
 ///
 /// A `(DegreeSupportState, FixedDegreeDiagnostics)` tuple containing the
 /// final support state and diagnostics.
-pub fn sample_fixed_degree_support(
+pub fn sample_fixed_degree_support_with_rng(
     out_degrees: &[u32],
     in_degrees: &[u32],
     self_loops: bool,
     config: &FixedDegreeMcmcConfig,
     domain: SupportDomain<'_>,
+    rng: &mut rand::rngs::StdRng,
 ) -> Result<(DegreeSupportState, FixedDegreeDiagnostics), FixedKTError> {
     let n = out_degrees.len();
     if n == 0 {
@@ -232,7 +233,7 @@ pub fn sample_fixed_degree_support(
     };
 
     // Initialize
-    let state = greedy_directed_initialize(&work_out, &work_in, self_loops, domain)?;
+    let state = greedy_directed_initialize(&work_out, &work_in, self_loops, domain, rng)?;
 
     // Build chain: honor the caller's proposals-per-sweep override and
     // branch weights (the old code discarded the override).
@@ -248,14 +249,11 @@ pub fn sample_fixed_degree_support(
     chain.diagnostics.representation = repr;
     chain.diagnostics.heterogeneity = het;
 
-    // RNG
-    let mut rng = rand::rngs::StdRng::seed_from_u64(config.seed);
-
-    // Burn in
-    chain.burn_in(&mut rng, domain);
+    // Burn in (caller-owned generator)
+    chain.burn_in(rng, domain);
 
     // Sample (one after burn-in)
-    chain.sample_support(&mut rng, domain);
+    chain.sample_support(rng, domain);
 
     // If complement mode, invert back to original representation
     if repr == RepresentationMode::Complement {
@@ -263,6 +261,25 @@ pub fn sample_fixed_degree_support(
     }
 
     Ok((chain.state, chain.diagnostics))
+}
+
+/// Seeded wrapper over [`sample_fixed_degree_support_with_rng`].
+pub fn sample_fixed_degree_support(
+    out_degrees: &[u32],
+    in_degrees: &[u32],
+    self_loops: bool,
+    config: &FixedDegreeMcmcConfig,
+    domain: SupportDomain<'_>,
+) -> Result<(DegreeSupportState, FixedDegreeDiagnostics), FixedKTError> {
+    let mut rng = rand::rngs::StdRng::seed_from_u64(config.seed);
+    sample_fixed_degree_support_with_rng(
+        out_degrees,
+        in_degrees,
+        self_loops,
+        config,
+        domain,
+        &mut rng,
+    )
 }
 
 /// Invert a complement representation back to the original support.

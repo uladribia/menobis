@@ -14,7 +14,9 @@ use rand::rngs::StdRng;
 use rand::Rng;
 use rand::SeedableRng;
 
-use crate::generation::microcanonical::conditional::fixed_total::sample_fixed_total;
+use crate::generation::microcanonical::conditional::fixed_total::{
+    allocate_fixed_total_with_rng, AllocationMethod,
+};
 use crate::generation::microcanonical::mcmc::McmcConfig;
 use crate::generation::microcanonical::support::uniform_edges::sample_uniform_support;
 use crate::generation::output::SampledNetwork;
@@ -170,7 +172,7 @@ fn sample_fixed_et_core<G>(
     rng: &mut StdRng,
     excluded_linear: &[usize],
     get_pair: G,
-) -> Result<SampledNetwork, FixedETError>
+) -> Result<(SampledNetwork, AllocationMethod), FixedETError>
 where
     G: Fn(usize) -> (u64, u64),
 {
@@ -205,17 +207,20 @@ where
     }
 
     if e == 0 {
-        return Ok(SampledNetwork::default());
+        return Ok((SampledNetwork::default(), AllocationMethod::Empty));
     }
     if e == 1 {
         let rank = rng.random_range(0..effective_l);
         let idx = rank_to_linear(rank, excluded_linear);
         let (i, j) = get_pair(idx);
-        return Ok(SampledNetwork {
-            sources: vec![i],
-            targets: vec![j],
-            occ_nums: vec![t],
-        });
+        return Ok((
+            SampledNetwork {
+                sources: vec![i],
+                targets: vec![j],
+                occ_nums: vec![t],
+            },
+            AllocationMethod::SingleEdge,
+        ));
     }
     if t == e as OccNum {
         let ranks = sample_uniform_support(effective_l, e, rng);
@@ -226,15 +231,19 @@ where
             sources.push(i);
             targets.push(j);
         }
-        return Ok(SampledNetwork {
-            sources,
-            targets,
-            occ_nums: vec![1; e],
-        });
+        return Ok((
+            SampledNetwork {
+                sources,
+                targets,
+                occ_nums: vec![1; e],
+            },
+            AllocationMethod::UnitOccupations,
+        ));
     }
 
+    // One generator for the support draw and the allocation alike.
     let support = sample_uniform_support(effective_l, e, rng);
-    let occupations = sample_fixed_total(family, e, t, config)
+    let (occupations, method) = allocate_fixed_total_with_rng(family, e, t, config, rng)
         .map_err(|e| FixedETError::InvalidResidual(e.to_string()))?;
 
     let mut sources = Vec::with_capacity(e);
@@ -257,7 +266,7 @@ where
     debug_assert_eq!(result.sources.len(), e);
     debug_assert_eq!(result.occ_nums.iter().copied().sum::<OccNum>(), t);
 
-    Ok(result)
+    Ok((result, method))
 }
 
 // ---------------------------------------------------------------------------
@@ -278,22 +287,21 @@ fn default_config(seed: u64) -> McmcConfig {
 // ---------------------------------------------------------------------------
 
 /// ME microcanonical sampler with fixed (E,T).
-pub fn sample_me_fixed_et(
+pub fn sample_me_fixed_et_with_config(
     node_count: usize,
     self_loops: bool,
     residual_edges: usize,
     residual_total: OccNum,
-    seed: u64,
-) -> Result<SampledNetwork, FixedETError> {
+    config: &McmcConfig,
+) -> Result<(SampledNetwork, AllocationMethod), FixedETError> {
     let l = total_admissible_pairs(node_count, self_loops);
-    let mut rng = StdRng::seed_from_u64(seed);
-    let config = default_config(seed);
+    let mut rng = StdRng::seed_from_u64(config.seed);
     sample_fixed_et_core(
         OccupationFamily::ME,
         l,
         residual_edges,
         residual_total,
-        &config,
+        config,
         &mut rng,
         &[],
         |idx| {
@@ -310,7 +318,7 @@ pub fn sample_me_fixed_et_explicit(
     residual_edges: usize,
     residual_total: OccNum,
     seed: u64,
-) -> Result<SampledNetwork, FixedETError> {
+) -> Result<(SampledNetwork, AllocationMethod), FixedETError> {
     let l = admissible_sources.len();
     let mut rng = StdRng::seed_from_u64(seed);
     let config = default_config(seed);
@@ -327,17 +335,16 @@ pub fn sample_me_fixed_et_explicit(
 }
 
 /// B microcanonical sampler with fixed (E,T) and M layers.
-pub fn sample_b_fixed_et(
+pub fn sample_b_fixed_et_with_config(
     node_count: usize,
     self_loops: bool,
     layers: OccNum,
     residual_edges: usize,
     residual_total: OccNum,
-    seed: u64,
-) -> Result<SampledNetwork, FixedETError> {
+    config: &McmcConfig,
+) -> Result<(SampledNetwork, AllocationMethod), FixedETError> {
     let l = total_admissible_pairs(node_count, self_loops);
-    let mut rng = StdRng::seed_from_u64(seed);
-    let config = default_config(seed);
+    let mut rng = StdRng::seed_from_u64(config.seed);
     sample_fixed_et_core(
         OccupationFamily::B {
             layers: layers as u32,
@@ -345,7 +352,7 @@ pub fn sample_b_fixed_et(
         l,
         residual_edges,
         residual_total,
-        &config,
+        config,
         &mut rng,
         &[],
         |idx| {
@@ -363,7 +370,7 @@ pub fn sample_b_fixed_et_explicit(
     residual_edges: usize,
     residual_total: OccNum,
     seed: u64,
-) -> Result<SampledNetwork, FixedETError> {
+) -> Result<(SampledNetwork, AllocationMethod), FixedETError> {
     let l = admissible_sources.len();
     let mut rng = StdRng::seed_from_u64(seed);
     let config = default_config(seed);
@@ -382,17 +389,16 @@ pub fn sample_b_fixed_et_explicit(
 }
 
 /// W microcanonical sampler with fixed (E,T) and M layers.
-pub fn sample_w_fixed_et(
+pub fn sample_w_fixed_et_with_config(
     node_count: usize,
     self_loops: bool,
     layers: OccNum,
     residual_edges: usize,
     residual_total: OccNum,
-    seed: u64,
-) -> Result<SampledNetwork, FixedETError> {
+    config: &McmcConfig,
+) -> Result<(SampledNetwork, AllocationMethod), FixedETError> {
     let l = total_admissible_pairs(node_count, self_loops);
-    let mut rng = StdRng::seed_from_u64(seed);
-    let config = default_config(seed);
+    let mut rng = StdRng::seed_from_u64(config.seed);
     sample_fixed_et_core(
         OccupationFamily::W {
             layers: layers as u32,
@@ -400,7 +406,7 @@ pub fn sample_w_fixed_et(
         l,
         residual_edges,
         residual_total,
-        &config,
+        config,
         &mut rng,
         &[],
         |idx| {
@@ -422,7 +428,7 @@ pub fn sample_me_fixed_et_excluded_with_config(
     residual_edges: usize,
     residual_total: OccNum,
     config: &McmcConfig,
-) -> Result<SampledNetwork, FixedETError> {
+) -> Result<(SampledNetwork, AllocationMethod), FixedETError> {
     let excluded_linear = excluded_linear_indices(node_count, self_loops, excluded_pairs)?;
     let l = total_admissible_pairs(node_count, self_loops);
     let mut rng = StdRng::seed_from_u64(config.seed);
@@ -450,7 +456,7 @@ pub fn sample_b_fixed_et_excluded_with_config(
     residual_edges: usize,
     residual_total: OccNum,
     config: &McmcConfig,
-) -> Result<SampledNetwork, FixedETError> {
+) -> Result<(SampledNetwork, AllocationMethod), FixedETError> {
     let excluded_linear = excluded_linear_indices(node_count, self_loops, excluded_pairs)?;
     let l = total_admissible_pairs(node_count, self_loops);
     let mut rng = StdRng::seed_from_u64(config.seed);
@@ -480,7 +486,7 @@ pub fn sample_w_fixed_et_excluded_with_config(
     residual_edges: usize,
     residual_total: OccNum,
     config: &McmcConfig,
-) -> Result<SampledNetwork, FixedETError> {
+) -> Result<(SampledNetwork, AllocationMethod), FixedETError> {
     let excluded_linear = excluded_linear_indices(node_count, self_loops, excluded_pairs)?;
     let l = total_admissible_pairs(node_count, self_loops);
     let mut rng = StdRng::seed_from_u64(config.seed);
@@ -509,7 +515,7 @@ pub fn sample_w_fixed_et_explicit(
     residual_edges: usize,
     residual_total: OccNum,
     seed: u64,
-) -> Result<SampledNetwork, FixedETError> {
+) -> Result<(SampledNetwork, AllocationMethod), FixedETError> {
     let l = admissible_sources.len();
     let mut rng = StdRng::seed_from_u64(seed);
     let config = default_config(seed);
@@ -547,7 +553,7 @@ mod tests {
     #[test]
     fn e_zero_t_zero() {
         let mut rng = StdRng::seed_from_u64(1);
-        let net = sample_fixed_et_core(
+        let (net, _) = sample_fixed_et_core(
             OccupationFamily::ME,
             10,
             0,
@@ -612,7 +618,7 @@ mod tests {
     #[test]
     fn general_case_exact_constraints() {
         let mut rng = StdRng::seed_from_u64(42);
-        let net = sample_fixed_et_core(
+        let (net, _) = sample_fixed_et_core(
             OccupationFamily::ME,
             100,
             8,
@@ -630,7 +636,7 @@ mod tests {
 
     #[test]
     fn reproducible() {
-        let a = sample_fixed_et_core(
+        let (a, _) = sample_fixed_et_core(
             OccupationFamily::ME,
             100,
             8,
@@ -641,7 +647,7 @@ mod tests {
             identity_pair,
         )
         .unwrap();
-        let b = sample_fixed_et_core(
+        let (b, _) = sample_fixed_et_core(
             OccupationFamily::ME,
             100,
             8,

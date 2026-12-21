@@ -18,7 +18,10 @@
 use super::super::output::SampledNetwork;
 use super::binary::core::{sample_fixed_kt_core, FixedKTConfig};
 use super::binary::sampler::FixedDegreeMcmcConfig;
-use super::conditional::fixed_et::{sample_b_fixed_et, sample_me_fixed_et, sample_w_fixed_et};
+use super::conditional::fixed_et::{
+    sample_b_fixed_et_with_config, sample_me_fixed_et_with_config, sample_w_fixed_et_with_config,
+};
+use super::conditional::fixed_total::AllocationMethod;
 use super::mcmc::McmcConfig;
 use super::occupation_mcmc::domain::PairDomain;
 use super::occupation_mcmc::fixed_degrees::DegreeTraceConfig;
@@ -93,15 +96,19 @@ impl std::error::Error for MicrocanonicalError {}
 ///
 /// Dispatches on [`SamplingPlan::classify`].  Fails with a structured
 /// error for grand-canonical problems and for missing residual
-/// constraints.
+/// constraints.  Returns the allocation method tag for the factorized
+/// plans (`None` for the coupled occupation-MCMC plans, whose exactness
+/// label is static).
 pub fn sample_microcanonical(
     problem: &PreparedProblem,
     config: &MicrocanonicalConfig,
-) -> Result<SampledNetwork, MicrocanonicalError> {
+) -> Result<(SampledNetwork, Option<AllocationMethod>), MicrocanonicalError> {
     match SamplingPlan::classify(problem) {
         SamplingPlan::GrandCanonical => Err(MicrocanonicalError::GrandCanonicalNotRouted),
         SamplingPlan::FactorizedMicrocanonical => route_factorized(problem, config),
-        SamplingPlan::OccupationMcmc => route_occupation_mcmc(problem, config),
+        SamplingPlan::OccupationMcmc => {
+            route_occupation_mcmc(problem, config).map(|net| (net, None))
+        }
     }
 }
 
@@ -109,7 +116,7 @@ pub fn sample_microcanonical(
 fn route_factorized(
     problem: &PreparedProblem,
     config: &MicrocanonicalConfig,
-) -> Result<SampledNetwork, MicrocanonicalError> {
+) -> Result<(SampledNetwork, Option<AllocationMethod>), MicrocanonicalError> {
     // Degree constraints take priority over the edge count (mirrors classify).
     if let (Some(out), Some(in_)) = (&problem.residual_out_degrees, &problem.residual_in_degrees) {
         let total = problem
@@ -130,7 +137,10 @@ fn route_factorized(
             admissible_pairs: None,
             excluded_pairs: None,
         };
+        // (k,T) is labeled stationary MCMC even with direct occupations;
+        // no runtime tag is forwarded.
         return sample_fixed_kt_core(problem.family, out, in_, total, &kt_config)
+            .map(|net| (net, None))
             .map_err(|e| MicrocanonicalError::Backend(e.to_string()));
     }
 
@@ -142,16 +152,24 @@ fn route_factorized(
         .ok_or(MicrocanonicalError::MissingConstraint("residual_total"))?;
     let n = problem.node_count;
     let sl = config.self_loops;
-    match problem.family {
-        OccupationFamily::ME => sample_me_fixed_et(n, sl, e, t, config.seed),
+    // Public burn-in/thinning settings flow through (no hidden 20+5).
+    let mcmc = McmcConfig {
+        burn_in_sweeps: config.burn_in_sweeps,
+        sweeps_per_sample: config.sweeps_per_sample,
+        proposals_per_sweep: None,
+        seed: config.seed,
+    };
+    let sampled = match problem.family {
+        OccupationFamily::ME => sample_me_fixed_et_with_config(n, sl, e, t, &mcmc),
         OccupationFamily::B { layers } => {
-            sample_b_fixed_et(n, sl, layers as OccNum, e, t, config.seed)
+            sample_b_fixed_et_with_config(n, sl, layers as OccNum, e, t, &mcmc)
         }
         OccupationFamily::W { layers } => {
-            sample_w_fixed_et(n, sl, layers as OccNum, e, t, config.seed)
+            sample_w_fixed_et_with_config(n, sl, layers as OccNum, e, t, &mcmc)
         }
     }
-    .map_err(|e| MicrocanonicalError::Backend(e.to_string()))
+    .map_err(|e| MicrocanonicalError::Backend(e.to_string()))?;
+    Ok((sampled.0, Some(sampled.1)))
 }
 
 /// Coupled branch: fixed-strength occupation MCMC.  Priority inside the
@@ -256,7 +274,7 @@ mod tests {
             None,
             None,
         );
-        let net = sample_microcanonical(&p, &cfg(1)).unwrap();
+        let (net, _) = sample_microcanonical(&p, &cfg(1)).unwrap();
         assert_eq!(net.sources.len(), 6);
         assert_eq!(net.occ_nums.iter().sum::<OccNum>(), 12);
     }
@@ -277,7 +295,7 @@ mod tests {
             None,
             None,
         );
-        let net = sample_microcanonical(&p, &cfg(1)).unwrap();
+        let (net, _) = sample_microcanonical(&p, &cfg(1)).unwrap();
         assert_eq!(net.sources.len(), 4);
         assert_eq!(net.occ_nums.iter().sum::<OccNum>(), 8);
     }
@@ -296,7 +314,7 @@ mod tests {
             Some(vec![2, 2, 2]),
             Some(vec![2, 2, 2]),
         );
-        let net = sample_microcanonical(&p, &cfg(1)).unwrap();
+        let (net, _) = sample_microcanonical(&p, &cfg(1)).unwrap();
         let mut out = vec![0u64; 3];
         let mut inp = vec![0u64; 3];
         for ((&s, &t), &o) in net
@@ -334,7 +352,7 @@ mod tests {
             Some(s_out.clone()),
             Some(s_in.clone()),
         );
-        let net = sample_microcanonical(&p, &cfg(1)).unwrap();
+        let (net, _) = sample_microcanonical(&p, &cfg(1)).unwrap();
         let mut o = vec![0u64; 3];
         let mut i = vec![0u64; 3];
         let mut ko = vec![0u32; 3];
@@ -412,8 +430,8 @@ mod tests {
             None,
             None,
         );
-        let a = sample_microcanonical(&p, &cfg(42)).unwrap();
-        let b = sample_microcanonical(&p, &cfg(42)).unwrap();
+        let (a, _) = sample_microcanonical(&p, &cfg(42)).unwrap();
+        let (b, _) = sample_microcanonical(&p, &cfg(42)).unwrap();
         assert_eq!(a.sources, b.sources);
         assert_eq!(a.targets, b.targets);
         assert_eq!(a.occ_nums, b.occ_nums);

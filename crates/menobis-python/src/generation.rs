@@ -5,6 +5,9 @@ use super::*;
 
 /// Return type of `sample_fixed_strength_with_cost`: sampled network plus
 /// gamma-fit diagnostics.
+/// Edge table plus allocation-method tag for the (E,T) bindings.
+type TaggedEdgeSample = (Vec<u64>, Vec<u64>, Vec<u64>, String);
+
 type StrengthCostDiagnosticsTuple = (
     f64,   // gamma
     f64,   // expected cost estimate (residual scale)
@@ -47,7 +50,7 @@ pub(crate) fn sample_me_fixed_et_explicit(
         residual_total,
         seed,
     ) {
-        Ok(sample) => Ok((sample.sources, sample.targets, sample.occ_nums)),
+        Ok((sample, _tag)) => Ok((sample.sources, sample.targets, sample.occ_nums)),
         Err(e) => Err(PyValueError::new_err(e.to_string())),
     }
 }
@@ -75,7 +78,7 @@ pub(crate) fn sample_b_fixed_et_explicit(
         residual_total,
         seed,
     ) {
-        Ok(sample) => Ok((sample.sources, sample.targets, sample.occ_nums)),
+        Ok((sample, _tag)) => Ok((sample.sources, sample.targets, sample.occ_nums)),
         Err(e) => Err(PyValueError::new_err(e.to_string())),
     }
 }
@@ -103,7 +106,7 @@ pub(crate) fn sample_w_fixed_et_explicit(
         residual_total,
         seed,
     ) {
-        Ok(sample) => Ok((sample.sources, sample.targets, sample.occ_nums)),
+        Ok((sample, _tag)) => Ok((sample.sources, sample.targets, sample.occ_nums)),
         Err(e) => Err(PyValueError::new_err(e.to_string())),
     }
 }
@@ -314,10 +317,10 @@ pub(crate) fn sample_degree_events_fixed_kt(
             proposals_per_sweep: None,
             seed,
             self_loops,
-                hold_branch_weight: 1,
-        cycle_branch_weight: 1,
-        switch_branch_weight: 18,
-    },
+            hold_branch_weight: 1,
+            cycle_branch_weight: 1,
+            switch_branch_weight: 18,
+        },
         self_loops,
         admissible_pairs: None,
         excluded_pairs: Some(excluded_pairs),
@@ -369,7 +372,6 @@ pub(crate) fn sample_strength_multinomial(
     Ok((edges.sources, edges.targets, edges.occ_nums))
 }
 
-/// Exact microcanonical fixed-(E,T) sampler with frozen pairs.
 ///
 /// Rust normalizes and residualizes the frozen pairs exactly once:
 /// redundant zero occupations on forbidden diagonals are dropped, every
@@ -393,7 +395,7 @@ pub(crate) fn sample_fixed_et_edges_events(
     burn_in_sweeps: usize,
     sweeps_per_sample: usize,
     seed: u64,
-) -> PyResult<(Vec<u64>, Vec<u64>, Vec<u64>)> {
+) -> PyResult<TaggedEdgeSample> {
     use menobis_core::constraints::fixed_pairs::{compute_fixed_contributions, FixedPairs};
     use menobis_core::generation::microcanonical::conditional::fixed_et;
     use menobis_core::generation::microcanonical::mcmc::McmcConfig;
@@ -506,8 +508,8 @@ pub(crate) fn sample_fixed_et_edges_events(
             &mcmc,
         ),
     };
-    let residual_network = match sample_result {
-        Ok(net) => net,
+    let (residual_network, allocation_method) = match sample_result {
+        Ok((net, method)) => (net, method),
         Err(e) => return Err(PyValueError::new_err(e.to_string())),
     };
 
@@ -529,7 +531,12 @@ pub(crate) fn sample_fixed_et_edges_events(
         )));
     }
 
-    Ok((merged.sources, merged.targets, merged.occ_nums))
+    Ok((
+        merged.sources,
+        merged.targets,
+        merged.occ_nums,
+        allocation_method.as_str().to_string(),
+    ))
 }
 
 /// Sample from the microcanonical fixed-strength + fixed-edge-count
@@ -1353,6 +1360,64 @@ pub(crate) fn sample_model(
     }
 }
 
+/// Exact microcanonical fixed-(E,T) EDGES_EVENTS sampler (no frozen
+/// pairs) with the allocation-method tag for honest exactness labels.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sample_edges_events_fixed_et(
+    family: &str,
+    node_count: usize,
+    residual_edges: usize,
+    residual_total: u64,
+    layers: u32,
+    self_loops: bool,
+    burn_in_sweeps: usize,
+    sweeps_per_sample: usize,
+    seed: u64,
+) -> PyResult<TaggedEdgeSample> {
+    use menobis_core::generation::microcanonical::route::{
+        sample_microcanonical as route_sample, MicrocanonicalConfig,
+    };
+    use menobis_core::model::family::OccupationFamily;
+    use menobis_core::model::problem::PreparedProblem;
+
+    let fam = match family {
+        "ME" => OccupationFamily::ME,
+        "B" => OccupationFamily::B { layers },
+        "W" => OccupationFamily::W { layers },
+        other => {
+            return Err(PyValueError::new_err(format!("invalid family: {other}")));
+        }
+    };
+    let problem = PreparedProblem::new(
+        fam,
+        node_count,
+        self_loops,
+        admissible_pairs(node_count, self_loops),
+        Some(residual_edges),
+        Some(residual_total),
+        None,
+        None,
+        None,
+        None,
+    );
+    let config = MicrocanonicalConfig {
+        seed,
+        burn_in_sweeps,
+        sweeps_per_sample,
+        self_loops,
+    };
+    match route_sample(&problem, &config) {
+        Ok((net, method)) => Ok((
+            net.sources,
+            net.targets,
+            net.occ_nums,
+            method.map_or_else(|| "unsupported".to_string(), |m| m.as_str().to_string()),
+        )),
+        Err(e) => Err(PyValueError::new_err(e.to_string())),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn sample_model_microcanonical(
     family: &str,
@@ -1475,7 +1540,7 @@ fn sample_model_microcanonical(
         self_loops,
     };
     match route_sample(&problem, &config) {
-        Ok(net) => Ok((net.sources, net.targets, net.occ_nums)),
+        Ok((net, _method)) => Ok((net.sources, net.targets, net.occ_nums)),
         Err(e) => Err(PyValueError::new_err(e.to_string())),
     }
 }

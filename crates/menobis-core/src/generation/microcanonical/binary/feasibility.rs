@@ -30,6 +30,7 @@
 
 use super::domain::SupportDomain;
 use super::errors::FixedKTError;
+use rand::SeedableRng;
 
 /// A validated directed degree-sequence pair.
 #[derive(Clone, Debug)]
@@ -155,11 +156,13 @@ fn check_directed_graphicality(
 ) -> Result<(), String> {
     // Delegate to the initializer (which includes randomized fallback).
     // If the initializer can construct a support, the sequence is graphical.
+    let mut rng = rand::rngs::StdRng::seed_from_u64(0);
     match super::initializer::greedy_directed_initialize(
         out_degrees,
         in_degrees,
         self_loops,
         SupportDomain::unrestricted(),
+        &mut rng,
     ) {
         Ok(_) => Ok(()),
         Err(e) => Err(format!("graphicality check failed: {e}")),

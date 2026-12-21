@@ -281,7 +281,7 @@ fn et_excluded_e1_decodes_exhaustively_small_n() {
                 // Sampler membership: every draw stays on the reference
                 // (filtered) cell list.
                 for seed in 0..5u64 {
-                    let net = sample_me_fixed_et_excluded_with_config(
+                    let (net, _) = sample_me_fixed_et_excluded_with_config(
                         n,
                         self_loops,
                         &excluded,
@@ -333,7 +333,7 @@ fn et_excluded_multiedge_totals() {
     let n = 3usize;
     let excluded = vec![(2u64, 0u64)];
     for seed in 0..10u64 {
-        let net =
+        let (net, _) =
             sample_me_fixed_et_excluded_with_config(n, false, &excluded, 3, 5, &et_config(seed))
                 .unwrap();
         assert_eq!(net.sources.len(), 3);
@@ -343,12 +343,12 @@ fn et_excluded_multiedge_totals() {
             assert_ne!(s, t);
         }
 
-        let net =
+        let (net, _) =
             sample_b_fixed_et_excluded_with_config(n, false, 2, &excluded, 3, 5, &et_config(seed))
                 .unwrap();
         assert!(net.occ_nums.iter().all(|&o| o <= 2));
 
-        let net =
+        let (net, _) =
             sample_w_fixed_et_excluded_with_config(n, false, 1, &excluded, 3, 5, &et_config(seed))
                 .unwrap();
         assert_eq!(net.occ_nums.iter().sum::<OccNum>(), 5);
@@ -362,7 +362,7 @@ fn et_excluded_large_n_small_e_completes() {
     // built a million-entry candidate list).
     let n = 1000usize;
     let excluded = vec![(0u64, 1u64), (1, 0), (500, 500)];
-    let net =
+    let (net, _) =
         sample_me_fixed_et_excluded_with_config(n, true, &excluded, 2, 2, &et_config(42)).unwrap();
     assert_eq!(net.sources.len(), 2);
     for (&s, &t) in net.sources.iter().zip(net.targets.iter()) {

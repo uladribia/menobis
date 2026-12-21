@@ -241,7 +241,18 @@ def sample_fixed_et_edges_events(
     burn_in_sweeps: int,
     sweeps_per_sample: int,
     seed: int,
-) -> tuple[list[int], list[int], list[int]]: ...
+) -> tuple[list[int], list[int], list[int], str]: ...
+def sample_edges_events_fixed_et(
+    family: str,
+    node_count: int,
+    residual_edges: int,
+    residual_total: int,
+    layers: int,
+    self_loops: bool,
+    burn_in_sweeps: int,
+    sweeps_per_sample: int,
+    seed: int,
+) -> tuple[list[int], list[int], list[int], str]: ...
 def bench_fixed_strength(
     family: str,
     strength_out: list[int],

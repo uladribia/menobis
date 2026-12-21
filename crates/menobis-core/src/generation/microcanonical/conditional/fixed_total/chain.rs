@@ -7,12 +7,8 @@
 //!
 //! Memory is `O(E)`.  A sweep performs `E` pair-Gibbs steps.
 
-use rand::rngs::StdRng;
 use rand::Rng;
-use rand::SeedableRng;
 
-use super::errors::FixedTotalError;
-use super::initializer::initialize_balanced;
 use super::pair_conditional::sample_split;
 use super::state::FixedTotalState;
 use crate::generation::microcanonical::mcmc::{McmcConfig, McmcCounters};
@@ -88,36 +84,14 @@ impl FixedTotalChain {
     }
 }
 
-/// One-shot fixed-total sampling: initialize, burn in, return one vector.
-///
-/// Handles the trivial cases `E = 0` (empty) and `E = 1` (single cell)
-/// directly without running a chain.
-///
-/// # Arguments
-///
-/// * `family` — ME, B, or W.
-/// * `e` — number of occupied cells.
-/// * `t` — total occupation `T`.
-/// * `config` — MCMC configuration (seed, burn-in, thinning).
-pub fn sample_fixed_total(
-    family: OccupationFamily,
-    e: usize,
-    t: OccNum,
-    config: &McmcConfig,
-) -> Result<Vec<OccNum>, FixedTotalError> {
-    let mut rng = StdRng::seed_from_u64(config.seed);
-    let occ = initialize_balanced(family, e, t, &mut rng)?;
-    if e <= 1 {
-        return Ok(occ);
-    }
-    let mut chain = FixedTotalChain::new(FixedTotalState::new(occ), family, config.clone());
-    chain.burn_in(&mut rng);
-    Ok(chain.sample(&mut rng))
-}
-
 #[cfg(test)]
 mod tests {
+    use rand::rngs::StdRng;
+    use rand::SeedableRng;
+
     use super::*;
+    use crate::generation::microcanonical::conditional::fixed_total as ft;
+    use ft::sample_fixed_total;
 
     fn config(seed: u64) -> McmcConfig {
         McmcConfig {
@@ -164,8 +138,20 @@ mod tests {
 
     #[test]
     fn reproducible_one_shot() {
-        let a = sample_fixed_total(OccupationFamily::ME, 5, 15, &config(42)).unwrap();
-        let b = sample_fixed_total(OccupationFamily::ME, 5, 15, &config(42)).unwrap();
+        let a = crate::generation::microcanonical::conditional::fixed_total::sample_fixed_total(
+            OccupationFamily::ME,
+            5,
+            15,
+            &config(42),
+        )
+        .unwrap();
+        let b = crate::generation::microcanonical::conditional::fixed_total::sample_fixed_total(
+            OccupationFamily::ME,
+            5,
+            15,
+            &config(42),
+        )
+        .unwrap();
         assert_eq!(a, b);
         assert_eq!(a.iter().sum::<OccNum>(), 15);
         assert!(a.iter().all(|&t| t >= 1));
@@ -174,7 +160,13 @@ mod tests {
     #[test]
     fn trivial_cases() {
         assert_eq!(
-            sample_fixed_total(OccupationFamily::ME, 0, 0, &config(1)).unwrap(),
+            crate::generation::microcanonical::conditional::fixed_total::sample_fixed_total(
+                OccupationFamily::ME,
+                0,
+                0,
+                &config(1),
+            )
+            .unwrap(),
             vec![]
         );
         assert_eq!(

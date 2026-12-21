@@ -11,11 +11,12 @@ use super::super::super::output::SampledNetwork;
 use super::domain::SupportDomain;
 use super::errors::FixedKTError;
 use super::feasibility::DirectedDegreeSequence;
-use super::sampler::{sample_fixed_degree_support, FixedDegreeMcmcConfig};
-use crate::generation::microcanonical::conditional::fixed_total::sample_fixed_total;
+use super::sampler::{sample_fixed_degree_support_with_rng, FixedDegreeMcmcConfig};
+use crate::generation::microcanonical::conditional::fixed_total::allocate_fixed_total_with_rng;
 use crate::generation::microcanonical::mcmc::McmcConfig;
 use crate::model::family::OccupationFamily;
 use crate::OccNum;
+use rand::SeedableRng;
 
 /// Configuration for fixed-\((\mathbf k,T)\) sampling.
 #[derive(Clone, Debug, Default)]
@@ -112,24 +113,24 @@ pub fn sample_fixed_kt_core(
         seed: config.mcmc.seed,
     };
 
+    // One generator for the whole composite route (plan task 5.1): the
+    // support chain and the occupation allocation consume it in sequence.
+    let mut rng = rand::rngs::StdRng::seed_from_u64(config.mcmc.seed);
+
     // ---- Step 2: Sample directed support ----
-    let (state, _diag) = sample_fixed_degree_support(
+    let (state, _diag) = sample_fixed_degree_support_with_rng(
         &seq.out_degrees,
         &seq.in_degrees,
         config.self_loops,
         &config.mcmc,
         config.support_domain(),
+        &mut rng,
     )?;
 
-    // ---- Steps 3-4: Allocate occupations ----
-    let occupations = if e == 1 {
-        vec![total]
-    } else if total == e as OccNum {
-        vec![1; e]
-    } else {
-        sample_fixed_total(family, e, total, &gibbs_config)
-            .map_err(|e| FixedKTError::OccupationError(e.to_string()))?
-    };
+    // ---- Steps 3-4: Allocate occupations (shared dispatcher) ----
+    let (occupations, _method) =
+        allocate_fixed_total_with_rng(family, e, total, &gibbs_config, &mut rng)
+            .map_err(|err| FixedKTError::OccupationError(err.to_string()))?;
 
     // ---- Step 5: Build output ----
     let mut sources = Vec::with_capacity(e);

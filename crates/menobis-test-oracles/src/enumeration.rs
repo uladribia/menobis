@@ -151,7 +151,7 @@ mod tests {
     #[test]
     fn validate_me_fixed_et_distribution() {
         // Use the oracle to validate the core's sample_me_fixed_et
-        use menobis_core::generation::microcanonical::sample_me_fixed_et;
+        use menobis_core::generation::microcanonical::sample_me_fixed_et_with_config;
         use std::collections::HashMap;
 
         // N=3, self_loops=false, E=2, T=3
@@ -164,7 +164,19 @@ mod tests {
         let mut counts: HashMap<Vec<(u64, u64)>, u64> = HashMap::new();
 
         for seed in 0..trials {
-            let net = sample_me_fixed_et(3, false, 2, 3, seed).unwrap();
+            let (net, _) = sample_me_fixed_et_with_config(
+                3,
+                false,
+                2,
+                3,
+                &menobis_core::generation::microcanonical::mcmc::McmcConfig {
+                    burn_in_sweeps: 20,
+                    sweeps_per_sample: 5,
+                    proposals_per_sweep: None,
+                    seed,
+                },
+            )
+            .unwrap();
             let mut edges: Vec<_> = net.sources.iter().zip(net.targets.iter()).collect();
             edges.sort_unstable();
             let key: Vec<(u64, u64)> = edges.into_iter().map(|(&s, &t)| (s, t)).collect();

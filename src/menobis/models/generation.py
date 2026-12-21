@@ -704,15 +704,16 @@ def _sample_fixed_et_edges_events_fused(
     burn_in_sweeps: int = 50,
     sweeps_per_sample: int = 10,
     seed: int = 0,
-) -> EdgeTable:
+) -> tuple[EdgeTable, str]:
     """Exact microcanonical fixed-(E,T) sampler with frozen pairs.
 
     Rust normalizes and residualizes the frozen pairs exactly once,
     samples the residual over the excluded domain, and merges the
     positive fixed pairs back with collision rejection and full-output
-    verification against the original hard inputs.
+    verification against the original hard inputs. Returns the edge
+    table and the allocation-method tag for honest exactness labels.
     """
-    sources, targets, occ_nums = _menobis.sample_fixed_et_edges_events(
+    sources, targets, occ_nums, method = _menobis.sample_fixed_et_edges_events(
         family,
         node_count,
         total_edges,
@@ -726,7 +727,37 @@ def _sample_fixed_et_edges_events_fused(
         sweeps_per_sample,
         seed,
     )
-    return _edge_table_from_lists(sources, targets, occ_nums)
+    return _edge_table_from_lists(sources, targets, occ_nums), method
+
+
+def _sample_edges_events_fixed_et(
+    *,
+    family: str,
+    node_count: int,
+    residual_edges: int,
+    residual_total: int,
+    layers: int = 1,
+    self_loops: bool = True,
+    burn_in_sweeps: int = 50,
+    sweeps_per_sample: int = 10,
+    seed: int = 0,
+) -> tuple[EdgeTable, str]:
+    """Exact microcanonical fixed-(E,T) sampler without frozen pairs.
+
+    Returns the edge table and the allocation-method tag.
+    """
+    sources, targets, occ_nums, method = _menobis.sample_edges_events_fixed_et(
+        family,
+        node_count,
+        residual_edges,
+        residual_total,
+        layers,
+        self_loops,
+        burn_in_sweeps,
+        sweeps_per_sample,
+        seed,
+    )
+    return _edge_table_from_lists(sources, targets, occ_nums), method
 
 
 def _merge_fixed_residual(

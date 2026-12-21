@@ -16,8 +16,8 @@ pub mod support;
 
 // Re-exports from conditional/fixed_et
 pub use conditional::fixed_et::{
-    sample_b_fixed_et, sample_b_fixed_et_explicit, sample_me_fixed_et, sample_me_fixed_et_explicit,
-    sample_w_fixed_et, sample_w_fixed_et_explicit,
+    sample_b_fixed_et_explicit, sample_b_fixed_et_with_config, sample_me_fixed_et_explicit,
+    sample_me_fixed_et_with_config, sample_w_fixed_et_explicit, sample_w_fixed_et_with_config,
 };
 
 // Re-exports from occupation_mcmc

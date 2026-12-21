@@ -63,7 +63,13 @@ def route_model(
     family: ModelFamily,
     constraint: Constraint,
     **kwargs: Any,  # noqa: ANN401 - unified verb router accepts verb-specific args.
-) -> FitResult | EdgeTable | FilterResult | tuple[EdgeTable, StrengthCostDiagnostics]:
+) -> (
+    FitResult
+    | EdgeTable
+    | FilterResult
+    | tuple[EdgeTable, StrengthCostDiagnostics]
+    | tuple[EdgeTable, str]
+):
     """Route a model workflow by verb, ensemble, family, and constraint.
 
     The SAMPLE verb may additionally return
@@ -341,9 +347,17 @@ def sample_model_detailed(
 
     edges: EdgeTable
     sc_diagnostics: StrengthCostDiagnostics | None
+    et_method_tag: str | None = None
     if isinstance(_result, tuple):
-        _result_cast = cast("tuple[EdgeTable, StrengthCostDiagnostics]", _result)
-        edges, sc_diagnostics = _result_cast
+        first, second = _result
+        if isinstance(second, str):
+            # (EdgeTable, allocation-method tag) from the (E,T) paths.
+            edges = cast("EdgeTable", first)
+            et_method_tag = second
+            sc_diagnostics = None
+        else:
+            _result_cast = cast("tuple[EdgeTable, StrengthCostDiagnostics]", _result)
+            edges, sc_diagnostics = _result_cast
     else:
         edges = cast("EdgeTable", _result)
         sc_diagnostics = None
@@ -351,7 +365,15 @@ def sample_model_detailed(
     if ensemble is Ensemble.MICROCANONICAL:
         if constraint is Constraint.EDGES_EVENTS:
             method = "microcanonical_fixed_et"
-            exactness = SamplingExactness.EXACT_DIRECT
+            # Honest labels (plan task 5.4): exact_direct requires both a
+            # uniform direct support and a direct allocation; the general
+            # Gibbs fallback is an invariant kernel with finite-run error.
+            if et_method_tag is not None and et_method_tag != "gibbs":
+                exactness = SamplingExactness.EXACT_DIRECT
+            elif et_method_tag == "gibbs":
+                exactness = SamplingExactness.EXACT_STATIONARY_MCMC
+            else:
+                exactness = SamplingExactness.EXACT_DIRECT
         elif constraint is Constraint.DEGREE_EVENTS:
             method = "microcanonical_fixed_kt"
             exactness = SamplingExactness.EXACT_STATIONARY_MCMC
@@ -727,7 +749,7 @@ def _sample_model(
     relative_cost_tolerance: float = 1e-3,
     confidence_multiplier: float = 2.09,
     batch_count: int = 20,
-) -> EdgeTable | tuple[EdgeTable, StrengthCostDiagnostics]:
+) -> EdgeTable | tuple[EdgeTable, StrengthCostDiagnostics] | tuple[EdgeTable, str]:
     # Hard-count validation before any integer coercion downstream: every
     # branch consumes the validated value.
     if total_events is not None:
@@ -735,6 +757,7 @@ def _sample_model(
     from menobis.models.generation import (
         _merge_fixed_residual,
         _sample_degree_events_fixed_kt,
+        _sample_edges_events_fixed_et,
         _sample_fixed_strength_degree_mcmc,
         _sample_fixed_strength_edges_mcmc,
         _sample_model_router,
@@ -784,16 +807,17 @@ def _sample_model(
                     layers=layers_val if fam == "B" else None,
                 )
                 if fixed is None:
-                    # Unified Rust router: uniform support + fixed-total Gibbs.
-                    return _sample_model_router(
-                        ensemble="microcanonical",
+                    # Tagged (E,T) backend: uniform support + allocation
+                    # dispatcher; the exactness label follows the tag.
+                    return _sample_edges_events_fixed_et(
                         family=fam,
-                        constraint="edges_events",
                         node_count=int(node_count),
-                        self_loops=bool(self_loops),
                         residual_edges=int(target_edges),
                         residual_total=int(total_events),
                         layers=layers_val,
+                        self_loops=bool(self_loops),
+                        burn_in_sweeps=burn_in_sweeps,
+                        sweeps_per_sample=sweeps_per_sample,
                         seed=seed,
                     )
                 return _sample_fixed_et_edges_events(
@@ -1263,7 +1287,7 @@ def _sample_fixed_et_edges_events(
     seed: int,
     burn_in_sweeps: int = 50,
     sweeps_per_sample: int = 10,
-) -> EdgeTable:
+) -> tuple[EdgeTable, str]:
     """Sample the exact microcanonical (E,T) model for any family.
 
     Rust normalizes and residualizes the frozen pairs exactly once:
