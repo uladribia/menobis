@@ -19,8 +19,11 @@ data/
 # Docs
 site/
 
-# Pi agent harness workspace artifacts
+# Scratch / working files
 _workspace/
+
+# Pi agent local files (settings, extensions, packages)
+.pi/
 
 # Editors / OS
 .DS_Store
