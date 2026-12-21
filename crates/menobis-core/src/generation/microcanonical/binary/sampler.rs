@@ -13,7 +13,7 @@ use super::domain::SupportDomain;
 use super::errors::FixedKTError;
 use super::initializer::greedy_directed_initialize;
 use super::state::DegreeSupportState;
-use super::switch::{directed_switch_step, SwitchOutcome};
+use super::switch::{alternating_cycle_step, directed_switch_step, SwitchOutcome};
 
 /// MCMC configuration for the fixed-degree support sampler.
 #[derive(Clone, Debug)]
@@ -22,13 +22,29 @@ pub struct FixedDegreeMcmcConfig {
     pub burn_in_sweeps: usize,
     /// Number of sweeps between output samples.
     pub sweeps_per_sample: usize,
-    /// Optional override for proposals per sweep.  `None` means auto.
+    /// Optional override for proposals per sweep.  `None` means auto
+    /// (`max(E_work, 1)`, resolved once per chain).
     pub proposals_per_sweep: Option<usize>,
     /// Seed for the RNG (deterministic reproducibility).
     pub seed: u64,
     /// Whether self-loops are admissible in the support.
     pub self_loops: bool,
+    /// Hold-branch weight per step, in units of the 20-part mixture
+    /// (plan task 4: default 1 = 1/20).
+    pub hold_branch_weight: u32,
+    /// Alternating-cycle-branch weight per step (default 1 = 1/20).
+    pub cycle_branch_weight: u32,
+    /// Two-edge-switch-branch weight per step (default 18 = 18/20).
+    pub switch_branch_weight: u32,
 }
+
+/// Default mixture weights (plan task 4): 1/20 hold, 1/20 cycle,
+/// 18/20 switch.
+pub const DEFAULT_HOLD_BRANCH_WEIGHT: u32 = 1;
+/// Default alternating-cycle-branch weight.
+pub const DEFAULT_CYCLE_BRANCH_WEIGHT: u32 = 1;
+/// Default two-edge-switch-branch weight.
+pub const DEFAULT_SWITCH_BRANCH_WEIGHT: u32 = 18;
 
 impl FixedDegreeMcmcConfig {
     /// Default configuration based on heterogeneity classification.
@@ -40,6 +56,7 @@ impl FixedDegreeMcmcConfig {
                 seed: 0,
                 proposals_per_sweep: None,
                 self_loops: false,
+                ..Self::default()
             },
             DegreeHeterogeneity::Heterogeneous => Self {
                 burn_in_sweeps: 50,
@@ -47,6 +64,7 @@ impl FixedDegreeMcmcConfig {
                 seed: 0,
                 proposals_per_sweep: None,
                 self_loops: false,
+                ..Self::default()
             },
             DegreeHeterogeneity::HubDominated => Self {
                 burn_in_sweeps: 100,
@@ -54,8 +72,15 @@ impl FixedDegreeMcmcConfig {
                 seed: 0,
                 proposals_per_sweep: None,
                 self_loops: false,
+                ..Self::default()
             },
         }
+    }
+
+    /// Total mixture weight (hold + cycle + switch).
+    #[must_use]
+    pub fn mixture_total(&self) -> u32 {
+        self.hold_branch_weight + self.cycle_branch_weight + self.switch_branch_weight
     }
 }
 
@@ -67,6 +92,9 @@ impl Default for FixedDegreeMcmcConfig {
             seed: 0,
             proposals_per_sweep: None,
             self_loops: false,
+            hold_branch_weight: DEFAULT_HOLD_BRANCH_WEIGHT,
+            cycle_branch_weight: DEFAULT_CYCLE_BRANCH_WEIGHT,
+            switch_branch_weight: DEFAULT_SWITCH_BRANCH_WEIGHT,
         }
     }
 }
@@ -76,38 +104,61 @@ pub struct FixedDegreeChain {
     pub state: DegreeSupportState,
     pub diagnostics: FixedDegreeDiagnostics,
     pub config: FixedDegreeMcmcConfig,
+    /// Proposals attempted by every sweep, resolved once at construction
+    /// (override, or `max(E_work, 1)`; the support edge count is invariant
+    /// under switches and cycles, so both agree).
+    resolved_proposals_per_sweep: usize,
 }
 
 impl FixedDegreeChain {
     /// Create a new chain from pre-built support state.
     pub fn new(state: DegreeSupportState, config: FixedDegreeMcmcConfig) -> Self {
+        let resolved_proposals_per_sweep = config
+            .proposals_per_sweep
+            .unwrap_or_else(|| state.edge_count().max(1));
         Self {
             state,
             diagnostics: FixedDegreeDiagnostics::new(),
             config,
+            resolved_proposals_per_sweep,
         }
     }
 
-    /// Perform one MCMC step (one directed double-edge switch proposal).
+    /// Perform one MCMC step from the configurable mixture:
+    /// hold / alternating cycle / directed two-edge switch. Each call
+    /// counts as exactly one proposal; invalid attempts are holds in the
+    /// Markov chain.
     pub fn step(&mut self, rng: &mut impl Rng, domain: SupportDomain<'_>) -> SwitchOutcome {
         self.diagnostics.mcmc.proposals += 1;
-        let outcome = directed_switch_step(&mut self.state, self.config.self_loops, rng, domain);
+        let hold = self.config.hold_branch_weight;
+        let cycle = self.config.cycle_branch_weight;
+        let outcome = if self.config.mixture_total() == 0 {
+            SwitchOutcome::Hold
+        } else {
+            match rng.random_range(0..self.config.mixture_total()) {
+                r if r < hold => SwitchOutcome::Hold,
+                r if r < hold + cycle => {
+                    alternating_cycle_step(&mut self.state, self.config.self_loops, rng, domain)
+                }
+                _ => directed_switch_step(&mut self.state, self.config.self_loops, rng, domain),
+            }
+        };
         match outcome {
             SwitchOutcome::Switched => {
                 self.diagnostics.mcmc.accepted += 1;
             }
             SwitchOutcome::Hold => {
                 // We don't track hold subtypes here for simplicity;
-                // the switch module doesn't return subtypes.
+                // the switch and cycle modules don't return subtypes.
             }
         }
         outcome
     }
 
-    /// Perform one sweep (E proposal attempts).
+    /// Perform one sweep: exactly `resolved_proposals_per_sweep`
+    /// proposals, holds and rejections counted alike.
     pub fn sweep(&mut self, rng: &mut impl Rng, domain: SupportDomain<'_>) {
-        let m = self.state.edge_count().max(1);
-        for _ in 0..m {
+        for _ in 0..self.resolved_proposals_per_sweep {
             self.step(rng, domain);
         }
     }
@@ -183,13 +234,15 @@ pub fn sample_fixed_degree_support(
     // Initialize
     let state = greedy_directed_initialize(&work_out, &work_in, self_loops, domain)?;
 
-    // Build chain
+    // Build chain: honor the caller's proposals-per-sweep override and
+    // branch weights (the old code discarded the override).
     let effective_config = FixedDegreeMcmcConfig {
         burn_in_sweeps: config.burn_in_sweeps,
         sweeps_per_sample: config.sweeps_per_sample,
         seed: config.seed,
-        proposals_per_sweep: None,
+        proposals_per_sweep: config.proposals_per_sweep,
         self_loops,
+        ..config.clone()
     };
     let mut chain = FixedDegreeChain::new(state, effective_config);
     chain.diagnostics.representation = repr;
@@ -250,6 +303,9 @@ mod tests {
             seed: 42,
             proposals_per_sweep: None,
             self_loops: false,
+            hold_branch_weight: 1,
+            cycle_branch_weight: 1,
+            switch_branch_weight: 18,
         };
         let (state, diag) =
             sample_fixed_degree_support(&out, &inp, false, &config, SupportDomain::unrestricted())
@@ -274,6 +330,9 @@ mod tests {
             seed: 99,
             proposals_per_sweep: None,
             self_loops: false,
+            hold_branch_weight: 1,
+            cycle_branch_weight: 1,
+            switch_branch_weight: 18,
         };
         let (state, _diag) =
             sample_fixed_degree_support(&out, &inp, false, &config, SupportDomain::unrestricted())
@@ -296,6 +355,9 @@ mod tests {
             seed: 7,
             proposals_per_sweep: None,
             self_loops: false,
+            hold_branch_weight: 1,
+            cycle_branch_weight: 1,
+            switch_branch_weight: 18,
         };
         let (state, diag) =
             sample_fixed_degree_support(&out, &inp, false, &config, SupportDomain::unrestricted())
@@ -314,6 +376,9 @@ mod tests {
             seed: 42,
             proposals_per_sweep: None,
             self_loops: false,
+            hold_branch_weight: 1,
+            cycle_branch_weight: 1,
+            switch_branch_weight: 18,
         };
         let (state_a, _) =
             sample_fixed_degree_support(&out, &inp, false, &config, SupportDomain::unrestricted())
@@ -337,6 +402,9 @@ mod tests {
             seed: 42,
             proposals_per_sweep: None,
             self_loops: true,
+            hold_branch_weight: 1,
+            cycle_branch_weight: 1,
+            switch_branch_weight: 18,
         };
         let (state, _diag) =
             sample_fixed_degree_support(&out, &inp, true, &config, SupportDomain::unrestricted())
@@ -365,6 +433,9 @@ mod tests {
             seed: 42,
             proposals_per_sweep: None,
             self_loops: true,
+            hold_branch_weight: 1,
+            cycle_branch_weight: 1,
+            switch_branch_weight: 18,
         };
         let mut chain = FixedDegreeChain::new(state, config);
         let mut rng = rand::rngs::StdRng::seed_from_u64(42);
@@ -399,6 +470,9 @@ mod tests {
             seed: 42,
             proposals_per_sweep: None,
             self_loops: false,
+            hold_branch_weight: 1,
+            cycle_branch_weight: 1,
+            switch_branch_weight: 18,
         };
         let mut chain = FixedDegreeChain::new(state, config);
         let mut rng = rand::rngs::StdRng::seed_from_u64(42);
@@ -428,6 +502,9 @@ mod tests {
             seed: 42,
             proposals_per_sweep: None,
             self_loops: true,
+            hold_branch_weight: 1,
+            cycle_branch_weight: 1,
+            switch_branch_weight: 18,
         };
         let (state, diag) =
             sample_fixed_degree_support(&out, &inp, true, &config, SupportDomain::unrestricted())

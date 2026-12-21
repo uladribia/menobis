@@ -10,7 +10,9 @@
 //! hold (the state is retained).  This preserves the uniform stationary
 //! distribution over the connected component of the support state graph.
 
+use rand::seq::SliceRandom;
 use rand::Rng;
+use std::collections::HashSet;
 
 use super::domain::SupportDomain;
 use super::state::DegreeSupportState;
@@ -54,6 +56,14 @@ pub fn directed_switch_step(
     let (a, b) = edge_1;
     let (c, d) = edge_2;
 
+    // Same source or same destination: the reconnection reproduces the
+    // same unordered edge set (a no-op permutation of the two selected
+    // edges), which the array comparison below would miscount as a
+    // successful move.  Hold explicitly.
+    if a == c || b == d {
+        return SwitchOutcome::Hold;
+    }
+
     // Directed: always reconnect a→d, c→b
     let cand_1 = (a, d);
     let cand_2 = (c, b);
@@ -95,6 +105,110 @@ pub fn directed_switch_step(
     state.remove(&edge_2);
     state.insert(cand_1);
     state.insert(cand_2);
+
+    SwitchOutcome::Switched
+}
+
+/// Attempt one alternating-cycle support move (plan task 4).
+///
+/// Draws a cycle length `h` (3, then incrementing while `h < N` and a
+/// fresh fair bit is true), selects `h` distinct occupied edges in
+/// uniformly random order (Floyd sampling, `O(h)` auxiliary storage,
+/// never cloning the edge list), and — with direction `d = ±1` chosen
+/// uniformly — rewrites the cycle as `(r_i, c_{i+d mod h})`.
+///
+/// The move preserves every degree exactly and keeps the occupied-edge
+/// count fixed, so the reverse move (selecting the new edges in the
+/// corresponding row order with the opposite direction) has the same
+/// length law and ordered-sampling probability. Every feasible binary
+/// alternating cycle on the allowed bipartite domain has positive
+/// proposal probability.
+///
+/// Holds (self-loop proposals, counted as one proposal) when `N < 3`,
+/// the drawn length exceeds the working edge count, the selected edges
+/// repeat a source or destination, or any addition is inadmissible or
+/// already occupied outside the removed set. No retry until success.
+pub fn alternating_cycle_step(
+    state: &mut DegreeSupportState,
+    self_loops: bool,
+    rng: &mut impl Rng,
+    domain: SupportDomain<'_>,
+) -> SwitchOutcome {
+    let n = state.node_count;
+    let e_work = state.edge_count();
+    if n < 3 || e_work == 0 {
+        return SwitchOutcome::Hold;
+    }
+
+    // Length law: start at 3, increment while h < N and a fair bit is true.
+    let mut h = 3usize;
+    while h < n && rng.random::<bool>() {
+        h += 1;
+    }
+    if h > e_work {
+        return SwitchOutcome::Hold;
+    }
+
+    // Floyd's algorithm: h distinct indices in [0, E) in uniform random
+    // order, O(h) auxiliary storage.
+    let mut chosen: Vec<usize> = Vec::with_capacity(h);
+    let mut seen: HashSet<usize> = HashSet::with_capacity(h * 2);
+    for j in (e_work - h)..e_work {
+        let t = rng.random_range(0..=j);
+        if seen.contains(&t) {
+            chosen.push(j);
+            seen.insert(j);
+        } else {
+            chosen.push(t);
+            seen.insert(t);
+        }
+    }
+    // Uniform random order among the chosen indices.
+    chosen.shuffle(rng);
+
+    let selected: Vec<(u64, u64)> = chosen.iter().map(|&idx| state.edges[idx]).collect();
+    let rows: Vec<u64> = selected.iter().map(|&(r, _)| r).collect();
+    let cols: Vec<u64> = selected.iter().map(|&(_, c)| c).collect();
+
+    // Sources and destinations must be distinct within the cycle.
+    let distinct =
+        |values: &[u64]| -> bool { values.iter().collect::<HashSet<_>>().len() == values.len() };
+    if !distinct(&rows) || !distinct(&cols) {
+        return SwitchOutcome::Hold;
+    }
+
+    // Direction d = ±1 with probability 1/2.
+    let d: isize = if rng.random::<bool>() { 1 } else { -1 };
+
+    // Proposed additions: (r_i, c_{i+d mod h}).
+    let mut additions: Vec<(u64, u64)> = Vec::with_capacity(h);
+    for i in 0..h {
+        let next = (i as isize + d).rem_euclid(h as isize) as usize;
+        additions.push((rows[i], cols[next]));
+    }
+
+    // Validate everything before mutation: admissible, loop policy, and
+    // absent from the current support (additions never coincide with the
+    // removed edges because sources and destinations are distinct).
+    for &(r, c) in &additions {
+        if !self_loops && r == c {
+            return SwitchOutcome::Hold;
+        }
+        if !domain.is_admissible(r, c) {
+            return SwitchOutcome::Hold;
+        }
+        if state.contains(&(r, c)) {
+            return SwitchOutcome::Hold;
+        }
+    }
+
+    // Remove all old edges, then insert the new ones.
+    for &(r, c) in &selected {
+        state.remove(&(r, c));
+    }
+    for &(r, c) in &additions {
+        state.insert((r, c));
+    }
 
     SwitchOutcome::Switched
 }
