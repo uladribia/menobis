@@ -1247,6 +1247,53 @@ pub fn sample_fixed_strength_degree_bench(
     config: McmcConfig,
     degree_config: DegreeTraceConfig,
 ) -> Result<(SampledNetwork, FixedStrengthDegreeBench), FixedStrengthError> {
+    run_fixed_sk_pipeline(
+        problem,
+        full_degree_out,
+        full_degree_in,
+        config,
+        degree_config,
+        true,
+    )
+}
+
+/// One-shot fixed-(s,k) sampling without diagnostics (§25).
+///
+/// The production path runs the same pipeline as the bench variant with
+/// return-change tracking disabled: zero full-state snapshots per trace.
+pub fn sample_fixed_strength_degree(
+    problem: FixedStrengthProblem,
+    full_degree_out: Vec<u32>,
+    full_degree_in: Vec<u32>,
+    config: McmcConfig,
+    degree_config: DegreeTraceConfig,
+) -> Result<SampledNetwork, FixedStrengthError> {
+    run_fixed_sk_pipeline(
+        problem,
+        full_degree_out,
+        full_degree_in,
+        config,
+        degree_config,
+        false,
+    )
+    .map(|(network, _)| network)
+}
+
+/// Common internal runner for the fixed-(s,k) pipeline (plan task 6.1).
+///
+/// `track_return_changes` selects between the diagnostic mode (undo-log
+/// scan of state/support changes on every trace return) and the simple
+/// production mode (no snapshots, no change bookkeeping). Unmeasured
+/// metrics never affect transition logic.
+#[allow(clippy::too_many_arguments)]
+fn run_fixed_sk_pipeline(
+    problem: FixedStrengthProblem,
+    full_degree_out: Vec<u32>,
+    full_degree_in: Vec<u32>,
+    config: McmcConfig,
+    degree_config: DegreeTraceConfig,
+    track_return_changes: bool,
+) -> Result<(SampledNetwork, FixedStrengthDegreeBench), FixedStrengthError> {
     let fixed_pairs = problem.fixed_pairs.clone();
     let family = problem.family;
     let full_strength_out = problem.strength_out.clone();
@@ -1318,6 +1365,7 @@ pub fn sample_fixed_strength_degree_bench(
             &mut running_raw,
             &mut trace_counters,
             config.proposals_per_sweep,
+            track_return_changes,
         );
     }
     for _ in 0..config.sweeps_per_sample.max(1) {
@@ -1335,6 +1383,7 @@ pub fn sample_fixed_strength_degree_bench(
             &mut running_raw,
             &mut trace_counters,
             config.proposals_per_sweep,
+            track_return_changes,
         );
     }
     let mcmc_time_s = t0.elapsed().as_secs_f64();
@@ -1371,24 +1420,6 @@ pub fn sample_fixed_strength_degree_bench(
             fixed_edge: f_e_counters,
         },
     ))
-}
-
-/// One-shot fixed-(s,k) sampling without diagnostics (§25).
-pub fn sample_fixed_strength_degree(
-    problem: FixedStrengthProblem,
-    full_degree_out: Vec<u32>,
-    full_degree_in: Vec<u32>,
-    config: McmcConfig,
-    degree_config: DegreeTraceConfig,
-) -> Result<SampledNetwork, FixedStrengthError> {
-    sample_fixed_strength_degree_bench(
-        problem,
-        full_degree_out,
-        full_degree_in,
-        config,
-        degree_config,
-    )
-    .map(|(network, _)| network)
 }
 
 // --------------------------------------------------------------------------
@@ -1539,6 +1570,7 @@ pub fn benchmark_fixed_sk_trace_from_exact_table(
             &mut record,
             &mut running_raw,
             &mut trace_counters,
+            true,
         );
         // Every top-level trace must end on the fiber (§6.10).  The
         // kernel restores the origin on timeout, so `running_raw == 0`

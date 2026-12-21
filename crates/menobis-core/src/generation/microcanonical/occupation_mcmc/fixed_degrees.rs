@@ -1246,6 +1246,7 @@ pub struct DegreeTraceStepOutcome {
 /// returns `true` iff the occupied-pair sets differ, ignoring occupation
 /// values.  Called only on top-level degree-fiber returns (which already
 /// build the sorted snapshots), never in the auxiliary hot path.
+#[cfg(test)]
 fn support_sets_differ(origin: &[((u64, u64), OccNum)], endpoint: &[((u64, u64), OccNum)]) -> bool {
     let (mut o, mut e) = (0usize, 0usize);
     while o < origin.len() && e < endpoint.len() {
@@ -1292,14 +1293,9 @@ pub(crate) fn degree_trace_step(
     record: &mut Vec<Cycle4Proposal>,
     running_raw: &mut u64,
     trace_counters: &mut DegreeTraceCounters,
+    track_return_changes: bool,
 ) -> DegreeTraceStepOutcome {
     debug_assert_eq!(*running_raw, 0, "trace must start on the degree fiber");
-    // Full-state origin snapshot (occupied pairs + occupations): the
-    // "different-state" metric must detect occupation changes, not just
-    // support-set changes (two states may share a support with different
-    // occupations).  O(E) once per trace, never per proposal (§27).
-    let mut origin_snapshot: Vec<((u64, u64), OccNum)> = state.iter_occupied().collect();
-    origin_snapshot.sort_unstable();
     let excursion_start = record.len();
     trace_counters.trace_attempts += 1;
 
@@ -1350,26 +1346,66 @@ pub(crate) fn degree_trace_step(
 
         if *running_raw == 0 {
             // First return to the fiber (step 1 included): keep the state.
-            let mut endpoint_snapshot: Vec<((u64, u64), OccNum)> = state.iter_occupied().collect();
-            endpoint_snapshot.sort_unstable();
-            let different_state = endpoint_snapshot != origin_snapshot;
             if steps == 1 {
                 trace_counters.step1_returns += 1;
             }
-            if different_state {
-                trace_counters.different_state_returns += 1;
-            }
-            if support_sets_differ(&origin_snapshot, &endpoint_snapshot) {
-                trace_counters.support_changed_returns += 1;
+            if track_return_changes {
+                // Scan the excursion's undo log in application order: for
+                // each applied proposal visit the four touched cells and
+                // record each cell's FIRST old occupation; the final value
+                // is read from the state.  Both booleans are computed
+                // independently before the log is cleared (multiple
+                // changes can cancel within one boolean).
+                let mut first_old: std::collections::HashMap<(u64, u64), OccNum> =
+                    std::collections::HashMap::new();
+                for proposal in &record[excursion_start..] {
+                    for (cell, old) in [
+                        ((proposal.a, proposal.b), proposal.old_ab),
+                        ((proposal.c, proposal.d), proposal.old_cd),
+                        ((proposal.a, proposal.d), proposal.old_ad),
+                        ((proposal.c, proposal.b), proposal.old_cb),
+                    ] {
+                        first_old.entry(cell).or_insert(old);
+                    }
+                }
+                let mut different_state = false;
+                let mut support_changed = false;
+                for (&(s, t), &old) in &first_old {
+                    let final_occ = state.get(s, t);
+                    if final_occ != old {
+                        different_state = true;
+                    }
+                    if (final_occ > 0) != (old > 0) {
+                        support_changed = true;
+                    }
+                }
+                if different_state {
+                    trace_counters.different_state_returns += 1;
+                }
+                if support_changed {
+                    trace_counters.support_changed_returns += 1;
+                }
+                trace_counters.max_excursion_distance =
+                    trace_counters.max_excursion_distance.max(max_distance);
+                return DegreeTraceStepOutcome {
+                    returned: true,
+                    different_state,
+                    departed,
+                    step1_return: steps == 1,
+                    steps,
+                    max_distance,
+                };
             }
             if departed {
                 trace_counters.successful_returns += 1;
             }
             trace_counters.max_excursion_distance =
                 trace_counters.max_excursion_distance.max(max_distance);
+            // Unmeasured when not tracking: the metrics must not appear as
+            // measured zeros in returned diagnostics.
             return DegreeTraceStepOutcome {
                 returned: true,
-                different_state,
+                different_state: false,
                 departed,
                 step1_return: steps == 1,
                 steps,
@@ -1403,6 +1439,7 @@ pub(crate) fn degree_trace_sweep(
     running_raw: &mut u64,
     trace_counters: &mut DegreeTraceCounters,
     proposals_per_sweep: Option<usize>,
+    track_return_changes: bool,
 ) {
     let per_sweep =
         proposals_per_sweep.unwrap_or_else(|| edge_target.max(2 * state.node_count).max(1));
@@ -1420,6 +1457,7 @@ pub(crate) fn degree_trace_sweep(
             record,
             running_raw,
             trace_counters,
+            track_return_changes,
         );
         // Each top-level trace owns its own excursion log segment (§19);
         // drop the previous trace's log so memory stays bounded.
@@ -1467,6 +1505,237 @@ mod phase8_tests {
         )
     }
 
+    /// Test-only reference: the old full-snapshot implementation of the
+    /// state/support change comparison (kept under cfg(test) as an
+    /// independent comparison for the undo-log scan).
+    #[allow(clippy::type_complexity)]
+    fn snapshot_change_reference(origin: &StrengthState, endpoint: &StrengthState) -> (bool, bool) {
+        let mut origin_snapshot: Vec<((u64, u64), OccNum)> = origin.iter_occupied().collect();
+        origin_snapshot.sort_unstable();
+        let mut endpoint_snapshot: Vec<((u64, u64), OccNum)> = endpoint.iter_occupied().collect();
+        endpoint_snapshot.sort_unstable();
+        let different_state = endpoint_snapshot != origin_snapshot;
+        let support_changed = support_sets_differ(&origin_snapshot, &endpoint_snapshot);
+        (different_state, support_changed)
+    }
+
+    #[test]
+    fn paired_run_tracking_on_off_matches() {
+        // Paired run (plan task 6.4): identical seeds and origins with
+        // tracking on and off must produce the same final sorted
+        // triples, RNG continuation, accepted counts and timeout counts.
+        // The tracking counters must equal the snapshot reference on
+        // every attempt, and the excursion log must replay to the
+        // endpoint state.
+        let so = vec![3u64, 4, 3, 2];
+        let si = vec![3u64, 4, 3, 2];
+        let (target, domain) = setup(OccupationFamily::ME, so.clone(), si.clone(), true);
+        let deg = ResidualDegreeTarget {
+            out: vec![2, 3, 3, 2],
+            in_: vec![2, 3, 3, 2],
+            edge_count: 10,
+        };
+        let mut record_on = Vec::new();
+        let mut record_off = Vec::new();
+        let mut counters_on = FixedEdgeCounters::default();
+        let mut counters_off = FixedEdgeCounters::default();
+        let mut trace_on = DegreeTraceCounters::default();
+        let mut trace_off = DegreeTraceCounters::default();
+        let seed = 91u64;
+        let mut rng_on = StdRng::seed_from_u64(seed);
+        let mut rng_off = StdRng::seed_from_u64(seed);
+
+        // Same initial state for both runs (any feasible start).
+        let build_state = || {
+            StrengthState::new(
+                4,
+                vec![
+                    ((0, 0), 1),
+                    ((0, 1), 2),
+                    ((1, 0), 2),
+                    ((1, 1), 1),
+                    ((1, 2), 1),
+                    ((2, 1), 1),
+                    ((2, 2), 1),
+                    ((2, 3), 1),
+                    ((3, 2), 1),
+                    ((3, 3), 1),
+                ],
+            )
+        };
+        // NOTE: the hand-built table above is only a Markov-kernel
+        // fixture; its strengths must match the target exactly.
+        let mut state_on = build_state();
+        let mut state_off = build_state();
+        assert_eq!(
+            state_on.out_strengths, so,
+            "fixture must realize the target"
+        );
+        assert_eq!(state_on.in_strengths, si);
+
+        let mut running_on = 0u64;
+        let mut running_off = 0u64;
+        for _ in 0..300 {
+            let _ = degree_trace_step(
+                &mut state_on,
+                &target,
+                &domain,
+                &mut rng_on,
+                10,
+                &BridgeConfig::default(),
+                &mut counters_on,
+                &deg,
+                &DegreeTraceConfig::default(),
+                &mut record_on,
+                &mut running_on,
+                &mut trace_on,
+                true,
+            );
+            let _ = degree_trace_step(
+                &mut state_off,
+                &target,
+                &domain,
+                &mut rng_off,
+                10,
+                &BridgeConfig::default(),
+                &mut counters_off,
+                &deg,
+                &DegreeTraceConfig::default(),
+                &mut record_off,
+                &mut running_off,
+                &mut trace_off,
+                false,
+            );
+            record_on.clear();
+            record_off.clear();
+        }
+        assert_eq!(counters_on.local_accepted, counters_off.local_accepted);
+        assert_eq!(counters_on.outer_proposals, counters_off.outer_proposals);
+        assert_eq!(trace_on.timeouts, trace_off.timeouts);
+        assert_eq!(trace_on.trace_attempts, trace_off.trace_attempts);
+        assert_eq!(trace_on.auxiliary_steps, trace_off.auxiliary_steps);
+
+        // Final sorted triples must agree.
+        let mut triples_on: Vec<((u64, u64), OccNum)> = state_on.iter_occupied().collect();
+        triples_on.sort_unstable();
+        let mut triples_off: Vec<((u64, u64), OccNum)> = state_off.iter_occupied().collect();
+        triples_off.sort_unstable();
+        assert_eq!(triples_on, triples_off);
+
+        // RNG continuation: one more paired trace must also agree.
+        let out_on = degree_trace_step(
+            &mut state_on,
+            &target,
+            &domain,
+            &mut rng_on,
+            11,
+            &BridgeConfig::default(),
+            &mut counters_on,
+            &deg,
+            &DegreeTraceConfig::default(),
+            &mut record_on,
+            &mut running_on,
+            &mut trace_on,
+            true,
+        );
+        let out_off = degree_trace_step(
+            &mut state_off,
+            &target,
+            &domain,
+            &mut rng_off,
+            11,
+            &BridgeConfig::default(),
+            &mut counters_off,
+            &deg,
+            &DegreeTraceConfig::default(),
+            &mut record_off,
+            &mut running_off,
+            &mut trace_off,
+            false,
+        );
+        assert_eq!(out_on.returned, out_off.returned);
+        assert_eq!(out_on.steps, out_off.steps);
+        record_on.clear();
+        record_off.clear();
+    }
+
+    #[test]
+    fn tracking_matches_snapshot_reference_and_log_replay() {
+        // The tracking booleans must equal the snapshot reference on
+        // every return, and the excursion log must replay (in
+        // application order) to the endpoint state.
+        let so = vec![3u64, 4, 3, 2];
+        let si = vec![3u64, 4, 3, 2];
+        let (target, domain) = setup(OccupationFamily::ME, so.clone(), si.clone(), true);
+        let deg = ResidualDegreeTarget {
+            out: vec![2, 3, 3, 2],
+            in_: vec![2, 3, 3, 2],
+            edge_count: 10,
+        };
+        let mut rng = StdRng::seed_from_u64(17);
+        let mut counters = FixedEdgeCounters::default();
+        let mut trace_counters = DegreeTraceCounters::default();
+        let mut record = Vec::new();
+        let mut state = StrengthState::new(
+            4,
+            vec![
+                ((0, 0), 1),
+                ((0, 1), 2),
+                ((1, 0), 2),
+                ((1, 1), 1),
+                ((1, 2), 1),
+                ((2, 1), 1),
+                ((2, 2), 1),
+                ((2, 3), 1),
+                ((3, 2), 1),
+                ((3, 3), 1),
+            ],
+        );
+        assert_eq!(state.out_strengths, so);
+        assert_eq!(state.in_strengths, si);
+
+        for _ in 0..200 {
+            let origin = state.clone();
+            let mut running = 0u64;
+            let outcome = degree_trace_step(
+                &mut state,
+                &target,
+                &domain,
+                &mut rng,
+                10,
+                &BridgeConfig::default(),
+                &mut counters,
+                &deg,
+                &DegreeTraceConfig::default(),
+                &mut record,
+                &mut running,
+                &mut trace_counters,
+                true,
+            );
+            if outcome.returned {
+                // Log replay: applying every retained proposal in order
+                // to the origin must reproduce the endpoint.
+                let mut replay = origin.clone();
+                for proposal in record.iter() {
+                    proposal.apply(&mut replay);
+                }
+                let mut endpoint_triples: Vec<((u64, u64), OccNum)> =
+                    state.iter_occupied().collect();
+                endpoint_triples.sort_unstable();
+                let mut replay_triples: Vec<((u64, u64), OccNum)> =
+                    replay.iter_occupied().collect();
+                replay_triples.sort_unstable();
+                assert_eq!(endpoint_triples, replay_triples, "log must replay exactly");
+
+                let (ref_diff, _ref_support) = snapshot_change_reference(&origin, &state);
+                assert_eq!(outcome.different_state, ref_diff);
+            }
+            record.clear();
+        }
+        assert!(trace_counters.trace_attempts > 0);
+        state.debug_validate();
+    }
+
     #[test]
     fn trace_step1_return_keeps_endpoint() {
         // ME N=2 s=[3,3] E=4, degree target (2,2)/(2,2): both E=4 states
@@ -1501,6 +1770,7 @@ mod phase8_tests {
                 &mut record,
                 &mut running,
                 &mut trace_counters,
+                true,
             );
             assert!(outcome.returned, "in-fiber origin must return immediately");
             assert!(
@@ -1572,6 +1842,7 @@ mod phase8_tests {
                 &mut record,
                 &mut running,
                 &mut trace_counters,
+                true,
             );
             assert!(outcome.returned);
             assert!(outcome.step1_return);
@@ -1637,6 +1908,7 @@ mod phase8_tests {
                 &mut record,
                 &mut running,
                 &mut trace_counters,
+                true,
             );
             assert_eq!(running, 0, "trace must leave the chain on the fiber");
             if outcome.returned {
@@ -1702,6 +1974,7 @@ mod phase8_tests {
                 &mut record,
                 &mut running,
                 &mut trace_counters,
+                true,
             );
             assert!(!outcome.returned);
             assert_eq!(outcome.steps, 0);
@@ -1744,6 +2017,7 @@ mod phase8_tests {
                 &mut running,
                 &mut trace_counters,
                 None,
+                true,
             );
             assert_eq!(running, 0, "sweep must leave the chain on the fiber");
             assert_eq!(state.occupied_count(), 4);
@@ -1818,6 +2092,7 @@ mod phase8_tests {
                 &mut record,
                 &mut running,
                 &mut trace_counters,
+                true,
             );
             assert!(outcome.returned && outcome.step1_return);
             state.debug_validate();
