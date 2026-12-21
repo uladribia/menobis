@@ -1,8 +1,8 @@
 //! Oracle: full-scale cost diagnostics and the convergence predicate.
 //!
 //! Plan task 3c numeric witness: fixed contribution 12, residual estimate
-//! 30, observed total 43 → the published full mean is 42 and the error is
-//! 1. The decomposition arithmetic is validated together with the
+//! 30, observed total 43 → the published full mean is 42 and the error
+//! is one. The decomposition arithmetic is validated together with the
 //! extracted qualification predicate:
 //!
 //! - a collapsed bracket with a failing SE does not qualify;

@@ -187,9 +187,7 @@ fn connectivity_of_switch_graph() {
 use menobis_core::generation::microcanonical::binary::domain::SupportDomain;
 use menobis_core::generation::microcanonical::binary::sampler::FixedDegreeChain;
 use menobis_core::generation::microcanonical::binary::state::DegreeSupportState;
-use menobis_core::generation::microcanonical::binary::switch::{
-    directed_switch_step, SwitchOutcome,
-};
+use menobis_core::generation::microcanonical::binary::switch::SwitchOutcome;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 
