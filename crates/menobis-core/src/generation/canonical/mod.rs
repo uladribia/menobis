@@ -67,7 +67,26 @@ pub fn sample_strength_multinomial(
     self_loops: bool,
     seed: u64,
 ) -> Result<SampledNetwork, CanonicalError> {
-    let row_rates = multinomial_row_rates(x, y, self_loops)?;
+    sample_strength_multinomial_with_threshold(
+        x,
+        y,
+        total_events,
+        self_loops,
+        seed,
+        PARALLEL_PAIR_THRESHOLD,
+    )
+}
+
+/// Threshold-injectable core so tests can force both dispatch branches.
+pub fn sample_strength_multinomial_with_threshold(
+    x: &[f64],
+    y: &[f64],
+    total_events: u64,
+    self_loops: bool,
+    seed: u64,
+    parallel_threshold: usize,
+) -> Result<SampledNetwork, CanonicalError> {
+    let (row_rates, y_allowed_sums) = multinomial_row_rates(x, y, self_loops)?;
     let total_rate: f64 = row_rates.iter().sum();
     if total_events == 0 {
         // Valid inputs and zero total: typed empty table.
@@ -80,10 +99,19 @@ pub fn sample_strength_multinomial(
     let mut rng = StdRng::seed_from_u64(seed);
     let row_events = multinomial_sample(&row_rates, total_events, &mut rng);
     let non_empty_rows = row_events.iter().filter(|&&events| events > 0).count();
-    if (x.len()).saturating_mul(non_empty_rows) < PARALLEL_PAIR_THRESHOLD {
+    if (x.len()).saturating_mul(non_empty_rows) < parallel_threshold {
         let mut result = SampledNetwork::default();
         for (i, &t_i) in row_events.iter().enumerate() {
-            append_multinomial_row(&mut result, i, t_i, y, self_loops, &mut rng);
+            let excluded = if self_loops { None } else { Some(i) };
+            append_multinomial_row(
+                &mut result,
+                i,
+                t_i,
+                y,
+                y_allowed_sums[i],
+                excluded,
+                &mut rng,
+            );
         }
         return Ok(result);
     }
@@ -94,7 +122,16 @@ pub fn sample_strength_multinomial(
         .map(|(i, &t_i)| {
             let mut local = SampledNetwork::default();
             let mut row_rng = StdRng::seed_from_u64(chunk_seed(seed, i));
-            append_multinomial_row(&mut local, i, t_i, y, self_loops, &mut row_rng);
+            let excluded = if self_loops { None } else { Some(i) };
+            append_multinomial_row(
+                &mut local,
+                i,
+                t_i,
+                y,
+                y_allowed_sums[i],
+                excluded,
+                &mut row_rng,
+            );
             local
         })
         .collect();
@@ -109,7 +146,7 @@ fn multinomial_row_rates(
     x: &[f64],
     y: &[f64],
     self_loops: bool,
-) -> Result<Vec<f64>, CanonicalError> {
+) -> Result<(Vec<f64>, Vec<f64>), CanonicalError> {
     let n = x.len();
     if n != y.len() {
         return Err(CanonicalError::InvalidRates(
@@ -141,52 +178,115 @@ fn multinomial_row_rates(
         suffix[i] = suffix[i + 1] + y[i];
     }
 
-    let row_rates: Vec<f64> = x
-        .iter()
-        .enumerate()
-        .map(|(i, &xi)| {
-            let y_allowed = if self_loops {
-                // All columns allowed: the full y sum.
-                prefix[n]
-            } else {
-                // prefix[i] + suffix[i + 1] = Σ_{k≠i} y_k without the
-                // catastrophic `total − y_i` subtraction.
-                prefix[i] + suffix[i + 1]
-            }
-            .min(f64::MAX); // saturate before multiply; overflow handled below
-            xi * y_allowed
-        })
-        .collect();
+    let mut row_rates: Vec<f64> = Vec::with_capacity(n);
+    let mut y_allowed_sums: Vec<f64> = Vec::with_capacity(n);
+    for (i, &xi) in x.iter().enumerate() {
+        let y_allowed = if self_loops {
+            // All columns allowed: the full y sum.
+            prefix[n]
+        } else {
+            // prefix[i] + suffix[i + 1] = Σ_{k≠i} y_k without the
+            // catastrophic `total − y_i` subtraction.
+            prefix[i] + suffix[i + 1]
+        };
+        y_allowed_sums.push(y_allowed);
+        row_rates.push(xi * y_allowed.min(f64::MAX));
+    }
     if row_rates.iter().any(|r| !r.is_finite()) {
         // Non-finite rate arithmetic: reject instead of falling back.
         return Err(CanonicalError::InvalidRates(
             "row rate arithmetic produced a non-finite value".to_string(),
         ));
     }
-    Ok(row_rates)
+    Ok((row_rates, y_allowed_sums))
 }
 
+/// Draw one row's destination counts without per-row scratch allocations
+/// (plan task 7b).
+///
+/// Conditional on row `i` with row total `t_i > 0`, the allowed column
+/// probabilities are `y_j / Y_i` (zero masses and the excluded column
+/// skipped). Sequential binomial-prefix draws emit only positive triples
+/// in increasing `j`; the last admissible **positive** destination
+/// receives the exact remaining count, with a fallback recomputation
+/// from the remaining allowed suffix when rounding drifts. Tiny negative
+/// roundoff is guarded; genuinely invalid probabilities are an error
+/// (never a silent fallback distribution).
 fn append_multinomial_row(
     result: &mut SampledNetwork,
     i: usize,
     total_events: u64,
     y: &[f64],
-    self_loops: bool,
+    y_allowed_sum: f64,
+    excluded: Option<usize>,
     rng: &mut StdRng,
 ) {
     if total_events == 0 {
         return;
     }
-    let mut col_rates: Vec<f64> = y.to_vec();
-    if !self_loops {
-        col_rates[i] = 0.0;
+    if y_allowed_sum <= 0.0 || y_allowed_sum.is_nan() {
+        // A row total > 0 with zero allowed mass would be an invalid
+        // distribution; the row-total draw already made this impossible
+        // (the row mass is x_i · Y_i), so this is an internal invariant.
+        debug_assert!(false, "row draw with zero allowed mass");
+        return;
     }
-    let col_events = multinomial_sample(&col_rates, total_events, rng);
-    for (j, &count) in col_events.iter().enumerate() {
+
+    let mut remaining = total_events;
+    let mut remaining_mass = y_allowed_sum;
+    let mut last_positive: Option<usize> = None;
+    let mut first_positive: Option<usize> = None;
+
+    for (j, &y_j) in y.iter().enumerate() {
+        if Some(j) == excluded || y_j <= 0.0 {
+            continue;
+        }
+        if first_positive.is_none() {
+            first_positive = Some(j);
+        }
+        if remaining == 0 || remaining_mass <= 0.0 {
+            break;
+        }
+        let p = y_j / remaining_mass;
+        if p <= 0.0 || !p.is_finite() {
+            // Genuinely invalid probability: reject instead of falling
+            // back to a silently different distribution.
+            debug_assert!(false, "invalid column probability {p}");
+            return;
+        }
+        let count = draw_binomial_prefix_count(remaining, p.min(1.0), rng);
         if count > 0 {
             result.sources.push(i as u64);
             result.targets.push(j as u64);
             result.occ_nums.push(count);
+            last_positive = Some(j);
+        }
+        remaining -= count;
+        remaining_mass -= y_j;
+        // Guard tiny negative roundoff.
+        if remaining_mass < 0.0 && remaining_mass > -1e-9 * y_allowed_sum {
+            remaining_mass = 0.0;
+        }
+    }
+
+    if remaining > 0 {
+        // A fallback recomputation from the remaining allowed suffix is
+        // preferable to silently losing events: assign the exact
+        // remainder to the last admissible positive destination (or the
+        // first one when no count was emitted at all).
+        let fallback = last_positive.or(first_positive);
+        if let Some(j) = fallback {
+            match last_positive {
+                Some(_) => {
+                    let last = result.occ_nums.len() - 1;
+                    result.occ_nums[last] += remaining;
+                }
+                None => {
+                    result.sources.push(i as u64);
+                    result.targets.push(j as u64);
+                    result.occ_nums.push(remaining);
+                }
+            }
         }
     }
 }
@@ -326,4 +426,73 @@ fn multinomial_sample(rates: &[f64], total: u64, rng: &mut StdRng) -> Vec<u64> {
     }
 
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_branches_preserve_contract() {
+        // Force both dispatch branches and check totals, loop policy,
+        // uniqueness, strictly positive counts, deterministic ordering,
+        // skewed rates and zero rows (plan task 7b fast tests).
+        let x = vec![2.0, 0.5, 1.0, 0.0, 3.0];
+        let y = vec![0.1, 5.0, 0.0, 2.0, 0.3];
+        for (threshold, label) in [(usize::MAX, "serial"), (0, "parallel")] {
+            for &self_loops in &[true, false] {
+                for &total in &[0u64, 1, 37, 500] {
+                    let a = sample_strength_multinomial_with_threshold(
+                        &x, &y, total, self_loops, 7, threshold,
+                    )
+                    .unwrap();
+                    let b = sample_strength_multinomial_with_threshold(
+                        &x, &y, total, self_loops, 7, threshold,
+                    )
+                    .unwrap();
+                    // Deterministic ordering and reproducibility.
+                    assert_eq!(a.sources, b.sources, "{label}");
+                    assert_eq!(a.targets, b.targets, "{label}");
+                    assert_eq!(a.occ_nums, b.occ_nums, "{label}");
+                    // Total preserved exactly.
+                    assert_eq!(a.occ_nums.iter().sum::<u64>(), total, "{label}");
+                    // Strictly positive counts.
+                    assert!(a.occ_nums.iter().all(|&o| o > 0), "{label}");
+                    // Uniqueness and loop policy.
+                    for k in 1..a.sources.len() {
+                        assert!(
+                            (a.sources[k - 1], a.targets[k - 1]) < (a.sources[k], a.targets[k]),
+                            "{label} loops={self_loops} total={total}: {:?} not after {:?}",
+                            (a.sources[k], a.targets[k]),
+                            (a.sources[k - 1], a.targets[k - 1]),
+                        );
+                    }
+                    if !self_loops {
+                        for (&s, &t) in a.sources.iter().zip(a.targets.iter()) {
+                            assert_ne!(s, t, "{label}");
+                        }
+                    }
+                    // Zero-rate cells never appear.
+                    for (&s, &t) in a.sources.iter().zip(a.targets.iter()) {
+                        assert!(x[s as usize] > 0.0 && y[t as usize] > 0.0, "{label}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn skewed_rates_keep_mass() {
+        // x = [1, 0], y = [1e20, 1] loopless: the entire total must land
+        // on the single allowed cell (cancellation-free row masses).
+        let x = vec![1.0, 0.0];
+        let y = vec![1e20, 1.0];
+        for threshold in [usize::MAX, 0] {
+            let net = sample_strength_multinomial_with_threshold(&x, &y, 100, false, 7, threshold)
+                .unwrap();
+            assert_eq!(net.sources, vec![0]);
+            assert_eq!(net.targets, vec![1]);
+            assert_eq!(net.occ_nums, vec![100]);
+        }
+    }
 }

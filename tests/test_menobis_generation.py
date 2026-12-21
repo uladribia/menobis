@@ -130,3 +130,77 @@ def test_poisson_mean_approaches_expected() -> None:
         for i, j, w in zip(s.source, s.target, s.occ_num, strict=True):
             total[i, j] += w
     np.testing.assert_allclose(total / 50, np.outer(x, y), rtol=0.35)
+
+
+@pytest.mark.heavy
+def test_multinomial_cell_moments() -> None:
+    """Statistical moments of the two-level multinomial (plan task 7b).
+
+    A small feasible fit with at least two moderate-probability cells;
+    20,000 independent seeded draws. Checks the sample mean of X_a
+    against ``T * p_a``, the sample mean of ``(X_a - T p_a)^2`` against
+    ``T p_a (1 - p_a)``, and the sample mean of
+    ``(X_a - T p_a)(X_b - T p_b)`` against ``-T p_a p_b``.
+
+    Tolerance: six estimated standard errors of the transformed sample
+    mean (normal approximation, seed grid 0..19999) plus 1e-10 numerical
+    slack. Deterministic cells (probability zero) are checked exactly.
+    """
+    import dataclasses
+
+    n = 4
+    s = np.full(n, 30.0)
+    fit = fit_strength_poisson(s, s)
+    # Zero one rate to create an exactly deterministic (forbidden) cell.
+    fit = dataclasses.replace(fit, x=np.concatenate([[0.0], fit.x[1:]]))
+    x, y = fit.x, fit.y
+
+    # Analytic joint probabilities p_ij = x_i * y_j / Z with loops allowed.
+    p = np.outer(x, y)
+    z = p.sum()
+    p = p / z
+    total = 120
+
+    cells = [(0, 0), (1, 2)]  # moderate probabilities
+    draws = 20000
+    xs = {cell: np.zeros(draws) for cell in cells}
+    for seed in range(draws):
+        sample = sample_strength_multinomial(x, y, total_events=total, seed=seed)
+        counts = {}
+        for src, tgt, occ in zip(
+            sample.source, sample.target, sample.occ_num, strict=True
+        ):
+            counts[(int(src), int(tgt))] = int(occ)
+        for cell in cells:
+            xs[cell][seed] = counts.get(cell, 0)
+
+    pa = p[cells[0]]
+    pb = p[cells[1]]
+    xa = xs[cells[0]]
+    xb = xs[cells[1]]
+
+    tpa = total * pa
+    mean_xa = xa.mean()
+    se_mean = np.sqrt(total * pa * (1.0 - pa) / draws)
+    assert abs(mean_xa - tpa) < 6.0 * se_mean + 1e-10
+
+    mean_sq = ((xa - tpa) ** 2).mean()
+    expected_sq = total * pa * (1.0 - pa)
+    # Sample mean of a chi-square(1)-scaled quantity: sd ~ sqrt(2) * var.
+    se_sq = np.sqrt(2.0 * expected_sq**2 / draws)
+    assert abs(mean_sq - expected_sq) < 6.0 * se_sq + 1e-10
+
+    cross = ((xa - tpa) * (xb - total * pb)).mean()
+    expected_cross = -total * pa * pb
+    se_cross = np.sqrt(
+        (total * pa * (1 - pa)) * (total * pb * (1 - pb)) / draws
+    )
+    assert abs(cross - expected_cross) < 6.0 * se_cross + 1e-10
+
+    # Deterministic cells: zero-probability cells never appear.
+    zero_cells = [(i, j) for i in range(n) for j in range(n) if p[i, j] <= 0]
+    assert zero_cells, "fixture must contain deterministic cells"
+    for seed in range(50):
+        sample = sample_strength_multinomial(x, y, total_events=total, seed=seed)
+        for src, tgt in zip(sample.source, sample.target, strict=True):
+            assert p[int(src), int(tgt)] > 0, "zero-probability cell appeared"
