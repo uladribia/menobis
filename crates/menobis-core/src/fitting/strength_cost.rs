@@ -243,7 +243,7 @@ pub fn fit_strength_cost_binomial_coordinates_masked(
             x: fit_zero.x,
             y: fit_zero.y,
             gamma: 0.0,
-            converged: true,
+            converged: fit_zero.converged,
             iterations: fit_zero.iterations,
         };
     }
@@ -274,7 +274,7 @@ pub fn fit_strength_cost_binomial_coordinates_masked(
                 x: fit_zero.x,
                 y: fit_zero.y,
                 gamma: 0.0,
-                converged: delta_zero.abs() <= opts.tolerance,
+                converged: fit_zero.converged && delta_zero.abs() <= opts.tolerance,
                 iterations: fit_zero.iterations,
             };
         }
@@ -322,7 +322,7 @@ pub fn fit_strength_cost_binomial_coordinates_masked(
                 x: fit.x,
                 y: fit.y,
                 gamma: mid,
-                converged: true,
+                converged: fit.converged,
                 iterations: iter + 1,
             };
         }
@@ -339,7 +339,7 @@ pub fn fit_strength_cost_binomial_coordinates_masked(
         x: best_fit.x,
         y: best_fit.y,
         gamma: best_gamma,
-        converged: best_delta <= opts.tolerance,
+        converged: best_fit.converged && best_delta <= opts.tolerance,
         iterations: opts.max_iterations,
     }
 }
