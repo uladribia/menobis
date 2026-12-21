@@ -51,23 +51,8 @@ pub fn balance_strength_degree_poisson(
     max_iterations: usize,
 ) -> StrengthDegreeFitResult {
     let n = strength_out.len();
-    let capacity = if self_loops {
-        n as f64
-    } else {
-        n.saturating_sub(1) as f64
-    };
-    let saturated_out: Vec<bool> = degree_out
-        .iter()
-        .map(|&k| k >= capacity - tolerance.max(1e-9))
-        .collect();
-    let saturated_in: Vec<bool> = degree_in
-        .iter()
-        .map(|&k| k >= capacity - tolerance.max(1e-9))
-        .collect();
-    let has_saturated = saturated_out.iter().chain(saturated_in.iter()).any(|&v| v);
-
     let mask = PairMask::from_self_loops(n, self_loops);
-    let mut result = super::me_lbfgs::fit_strength_degree_poisson_lbfgs(
+    super::me_lbfgs::fit_strength_degree_poisson_lbfgs(
         strength_out,
         strength_in,
         degree_out,
@@ -75,30 +60,7 @@ pub fn balance_strength_degree_poisson(
         &mask,
         tolerance,
         max_iterations,
-    );
-    if has_saturated {
-        for (i, &is_saturated) in saturated_out.iter().enumerate() {
-            if is_saturated {
-                result.z[i] = 1e30;
-            }
-        }
-        for (j, &is_saturated) in saturated_in.iter().enumerate() {
-            if is_saturated {
-                result.w[j] = 1e30;
-            }
-        }
-        if result
-            .x
-            .iter()
-            .chain(result.y.iter())
-            .chain(result.z.iter())
-            .chain(result.w.iter())
-            .all(|v| v.is_finite())
-        {
-            result.converged = true;
-        }
-    }
-    result
+    )
 }
 
 /// ME strength-degree occupation: v*(exp(q)-1) / (1 + v*(exp(q)-1)).
@@ -546,7 +508,7 @@ pub fn fit_strength_cost_poisson_coordinates(
             x: fit_zero.x,
             y: fit_zero.y,
             gamma: 0.0,
-            converged: true,
+            converged: fit_zero.converged,
             iterations: 1,
         };
     }
@@ -573,7 +535,7 @@ pub fn fit_strength_cost_poisson_coordinates(
             x: fit_zero.x,
             y: fit_zero.y,
             gamma: 0.0,
-            converged: delta_zero.abs() <= opts.tolerance,
+            converged: fit_zero.converged && delta_zero.abs() <= opts.tolerance,
             iterations: 1,
         };
     }
@@ -615,7 +577,7 @@ pub fn fit_strength_cost_poisson_coordinates(
                 x: fit.x,
                 y: fit.y,
                 gamma: mid,
-                converged: true,
+                converged: fit.converged,
                 iterations: iter + 1,
             };
         }
@@ -632,7 +594,7 @@ pub fn fit_strength_cost_poisson_coordinates(
         x: best_fit.x,
         y: best_fit.y,
         gamma: best_gamma,
-        converged: best_delta <= opts.tolerance,
+        converged: best_fit.converged && best_delta <= opts.tolerance,
         iterations: opts.max_iterations,
     }
 }
