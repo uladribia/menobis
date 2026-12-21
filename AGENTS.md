@@ -27,12 +27,13 @@ For documentation writing, follow the documentation policy below and use `mkdocs
 1. Work on a dedicated branch for every relevant rewrite.
 2. Always acquire the relevant context based on code, not docs. Docs and code might diverge (and code should be the source of truth).
 3. Keep changes small and targeted.
-4. Use TDD:
-   - plan code changes, ask question to the user if need be;
-   - implement code changes;
-   - write tests and check them;
-   - refactor after tests pass.
-5. Use property-based tests where invariants are more robust than fixed examples.
+4. Testing strategy (invariant-first):
+   - plan code changes, ask the user if need be, then implement;
+   - validate with property-based tests (hypothesis for Python, proptest for Rust) on scientific invariants, and against known oracle configurations (exhaustive small-fiber enumerations, reference data sets);
+   - avoid trivial or obvious tests (fixed-value smoke assertions that duplicate the implementation);
+   - run E2E tests after each implementation;
+   - run full validation loops (format, lint, types, fast suites, oracles) at the end of each phase, not per task.
+5. Use property-based tests wherever invariants are more robust than fixed examples.
 
 ## Branch naming
 
