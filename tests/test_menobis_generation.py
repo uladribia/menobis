@@ -192,9 +192,7 @@ def test_multinomial_cell_moments() -> None:
 
     cross = ((xa - tpa) * (xb - total * pb)).mean()
     expected_cross = -total * pa * pb
-    se_cross = np.sqrt(
-        (total * pa * (1 - pa)) * (total * pb * (1 - pb)) / draws
-    )
+    se_cross = np.sqrt((total * pa * (1 - pa)) * (total * pb * (1 - pb)) / draws)
     assert abs(cross - expected_cross) < 6.0 * se_cross + 1e-10
 
     # Deterministic cells: zero-probability cells never appear.
