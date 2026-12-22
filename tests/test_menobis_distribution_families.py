@@ -128,11 +128,13 @@ class TestBinomialFitting:
         for i in range(n):
             for j in range(n):
                 xy = fit.x[i] * fit.y[j]
-                expected = 10.0 * xy / (1.0 + xy)
+                endpoints = (fit.boundary[i], fit.boundary[n + j])
+                fixed = [item for item in endpoints if item[0]]
+                expected = 10.0 * (min(fixed)[1] if fixed else xy / (1.0 + xy))
                 pred_out[i] += expected
                 pred_in[j] += expected
-        np.testing.assert_allclose(pred_out, s_out, rtol=0.05)
-        np.testing.assert_allclose(pred_in, s_in, rtol=0.05)
+        np.testing.assert_allclose(pred_out, s_out, rtol=1e-8)
+        np.testing.assert_allclose(pred_in, s_in, rtol=1e-8)
 
 
 class TestGeometricFiltering:

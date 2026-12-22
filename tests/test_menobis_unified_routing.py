@@ -173,7 +173,7 @@ class TestFilterModel:
             occ_num=np.array([2, 3, 1]),
         )
         result = filter_model(
-            edges, family=ModelFamily.B, constraint=Constraint.STRENGTH
+            edges, family=ModelFamily.B, constraint=Constraint.STRENGTH, layers=3
         )
         assert result.upper is not None
 

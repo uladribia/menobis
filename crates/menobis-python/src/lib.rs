@@ -192,6 +192,7 @@ fn build_edges(
     Ok(edges)
 }
 
+mod boundary;
 mod filter;
 mod fitting;
 mod generation;
@@ -213,6 +214,8 @@ fn _menobis(module: &Bound<'_, PyModule>) -> PyResult<()> {
     add_pyfunction!(module, fitting::fit_strength_cost_poisson_coordinates)?;
     add_pyfunction!(module, fitting::fit_strength_cost_binomial_coordinates)?;
     add_pyfunction!(module, fitting::fit_strength_cost_w_coordinates)?;
+    add_pyfunction!(module, boundary::sample_boundary)?;
+    add_pyfunction!(module, boundary::filter_boundary)?;
     add_pyfunction!(module, fitting::fit_degree_bernoulli)?;
     add_pyfunction!(module, fitting::fit_edges_events)?;
     add_pyfunction!(module, fitting::fit_strength_edges_poisson)?;

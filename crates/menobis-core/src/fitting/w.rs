@@ -737,6 +737,8 @@ fn newton_to_w_strength_result(
 use super::b::balance_degree_bernoulli;
 
 pub struct DegreeEventsFitResult {
+    pub boundary: Vec<(usize, f64)>,
+    pub feasible: bool,
     pub x: Vec<f64>,
     pub y: Vec<f64>,
     pub q: f64,
@@ -793,6 +795,8 @@ pub fn fit_degree_events_geometric(
     let fit =
         balance_degree_bernoulli(degree_out, degree_in, self_loops, tolerance, max_iterations);
     DegreeEventsFitResult {
+        boundary: fit.boundary,
+        feasible: fit.feasible,
         x: fit.x,
         y: fit.y,
         q,
@@ -824,6 +828,8 @@ pub fn fit_degree_events_negative_binomial(
     let fit =
         balance_degree_bernoulli(degree_out, degree_in, self_loops, tolerance, max_iterations);
     DegreeEventsFitResult {
+        boundary: fit.boundary,
+        feasible: fit.feasible,
         x: fit.x,
         y: fit.y,
         q,

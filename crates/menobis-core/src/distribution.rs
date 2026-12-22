@@ -189,6 +189,8 @@ impl OccupationFamily {
 /// Distribution for a single candidate pair `(i, j)`.
 #[derive(Clone, Copy, Debug)]
 pub enum PairDistribution {
+    /// A known count on a deterministic cell.
+    Fixed(u64),
     /// Independent Poisson. E[t] = rate.
     Poisson { rate: f64 },
     /// Zero-inflated Poisson (Bernoulli occupation + positive Poisson positive occ_num).
@@ -220,6 +222,7 @@ impl PairDistribution {
     #[must_use]
     pub fn expected(self) -> f64 {
         match self {
+            Self::Fixed(count) => count as f64,
             Self::Poisson { rate } => rate.max(0.0),
             Self::ZeroInflatedPoisson { occupation, rate } => {
                 occupation.max(0.0) * positive_edge_poisson_mean(rate)
@@ -232,7 +235,7 @@ impl PairDistribution {
                     xy / (1.0 - xy)
                 }
             }
-            Self::Binomial { xy, layers } => f64::from(layers) * (xy / (1.0 + xy)).clamp(0.0, 1.0),
+            Self::Binomial { xy, layers } => f64::from(layers) * binomial_probability(xy),
             Self::NegativeBinomial { xy, layers } => {
                 let xy = xy.max(0.0);
                 if xy >= 1.0 {
@@ -246,7 +249,7 @@ impl PairDistribution {
                 xy,
                 layers,
             } => {
-                let p = (xy / (1.0 + xy)).clamp(0.0, 1.0);
+                let p = binomial_probability(xy);
                 let m = f64::from(layers);
                 let positive_binomial_mean = if (1.0 - p).powi(layers as i32) >= 1.0 {
                     1.0
@@ -284,11 +287,18 @@ impl PairDistribution {
     #[must_use]
     pub fn occupation_probability(self) -> f64 {
         match self {
+            Self::Fixed(count) => {
+                if count > 0 {
+                    1.
+                } else {
+                    0.
+                }
+            }
             Self::Poisson { rate } => 1.0 - (-rate.max(0.0)).exp(),
             Self::ZeroInflatedPoisson { occupation, .. } => occupation.clamp(0.0, 1.0),
             Self::Geometric { xy } => xy.clamp(0.0, 1.0),
             Self::Binomial { xy, layers } => {
-                let p = (xy / (1.0 + xy)).clamp(0.0, 1.0);
+                let p = binomial_probability(xy);
                 1.0 - (1.0 - p).powi(layers as i32)
             }
             Self::NegativeBinomial { xy, layers } => {
@@ -304,6 +314,13 @@ impl PairDistribution {
     #[must_use]
     pub fn lower_pvalue(self, occ_num: u64) -> f64 {
         match self {
+            Self::Fixed(count) => {
+                if occ_num >= count {
+                    1.
+                } else {
+                    0.
+                }
+            }
             Self::Poisson { rate } => poisson_cdf(occ_num, rate),
             Self::ZeroInflatedPoisson { occupation, rate } => {
                 let p = occupation.clamp(0.0, 1.0);
@@ -314,7 +331,9 @@ impl PairDistribution {
                 }
             }
             Self::Geometric { xy } => geometric_cdf(occ_num, xy),
-            Self::Binomial { xy, layers } => binomial_cdf(occ_num, xy / (1.0 + xy), layers),
+            Self::Binomial { xy, layers } => {
+                binomial_cdf(occ_num, binomial_probability(xy), layers)
+            }
             Self::NegativeBinomial { xy, layers } => negative_binomial_cdf(occ_num, xy, layers),
             Self::ZeroInflatedBinomial {
                 occupation,
@@ -325,7 +344,7 @@ impl PairDistribution {
                 if occ_num == 0 {
                     1.0 - p
                 } else {
-                    let bin_p = (xy / (1.0 + xy)).clamp(0.0, 1.0);
+                    let bin_p = binomial_probability(xy);
                     (1.0 - p) + p * positive_binomial_cdf(occ_num, bin_p, layers)
                 }
             }
@@ -374,13 +393,20 @@ impl PairDistribution {
             return 1.0;
         }
         match self {
+            Self::Fixed(count) => {
+                if occ_num <= count {
+                    1.
+                } else {
+                    0.
+                }
+            }
             Self::Poisson { rate } => poisson_sf_inclusive(occ_num, rate),
             Self::ZeroInflatedPoisson { occupation, rate } => {
                 occupation.clamp(0.0, 1.0) * positive_edge_poisson_sf_inclusive(occ_num, rate)
             }
             Self::Geometric { xy } => (1.0 - geometric_cdf(occ_num - 1, xy)).clamp(0.0, 1.0),
             Self::Binomial { xy, layers } => {
-                (1.0 - binomial_cdf(occ_num - 1, xy / (1.0 + xy), layers)).clamp(0.0, 1.0)
+                (1.0 - binomial_cdf(occ_num - 1, binomial_probability(xy), layers)).clamp(0.0, 1.0)
             }
             Self::NegativeBinomial { xy, layers } => {
                 (1.0 - negative_binomial_cdf(occ_num - 1, xy, layers)).clamp(0.0, 1.0)
@@ -391,7 +417,7 @@ impl PairDistribution {
                 layers,
             } => {
                 let p = occupation.clamp(0.0, 1.0);
-                let bin_p = (xy / (1.0 + xy)).clamp(0.0, 1.0);
+                let bin_p = binomial_probability(xy);
                 (p * positive_binomial_sf_inclusive(occ_num, bin_p, layers)).clamp(0.0, 1.0)
             }
             Self::ZeroInflatedGeometric { occupation, xy } => {
@@ -422,6 +448,7 @@ impl PairDistribution {
     /// Draw one sample from this pair distribution.
     pub fn sample(self, rng: &mut StdRng) -> u64 {
         match self {
+            Self::Fixed(count) => count,
             Self::Poisson { rate } => sample_poisson(rate, rng),
             Self::ZeroInflatedPoisson { occupation, rate } => {
                 if occupation <= 0.0 {
@@ -609,6 +636,14 @@ fn sample_geometric(xy: f64, rng: &mut StdRng) -> u64 {
 // Binomial helpers
 // ---------------------------------------------------------------------------
 
+fn binomial_probability(xy: f64) -> f64 {
+    if xy.is_infinite() && xy.is_sign_positive() {
+        1.
+    } else {
+        (xy / (1. + xy)).clamp(0., 1.)
+    }
+}
+
 fn binomial_cdf(occ_num: u64, p: f64, layers: u32) -> f64 {
     let p = p.clamp(0.0, 1.0);
     if p <= 0.0 {
@@ -636,7 +671,7 @@ fn binomial_cdf(occ_num: u64, p: f64, layers: u32) -> f64 {
 }
 
 fn sample_binomial(xy: f64, layers: u32, rng: &mut StdRng) -> u64 {
-    let p = (xy / (1.0 + xy)).clamp(0.0, 1.0);
+    let p = binomial_probability(xy);
     match Binomial::new(u64::from(layers), p) {
         Ok(dist) => dist.sample(rng),
         Err(_) => 0,
@@ -712,7 +747,7 @@ fn positive_binomial_sf_inclusive(occ_num: u64, p: f64, layers: u32) -> f64 {
 
 /// Sample from positive-edge Bin(M, p) by rejection.
 fn sample_positive_binomial(xy: f64, layers: u32, rng: &mut StdRng) -> u64 {
-    let p = (xy / (1.0 + xy)).clamp(0.0, 1.0);
+    let p = binomial_probability(xy);
     if p <= 0.0 {
         return 1;
     }

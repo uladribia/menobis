@@ -145,6 +145,8 @@ class StrengthFit(FitResult):
     family: str = "poisson"
     layers: int | None = None
     diagnostics: OptimizationDiagnostics | None = None
+    # Removal step and layer probability, rows then columns. Empty for interior fits.
+    boundary: tuple[tuple[int, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -160,6 +162,8 @@ class DegreeFit(FitResult):
     family: str = "bernoulli"
     layers: int | None = None
     diagnostics: OptimizationDiagnostics | None = None
+    # Removal step and layer probability, rows then columns. Empty for interior fits.
+    boundary: tuple[tuple[int, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -252,6 +256,8 @@ class DegreeEventsFit(FitResult):
     family: str = "geometric"
     layers: int | None = None
     diagnostics: OptimizationDiagnostics | None = None
+    # Removal step and layer probability, rows then columns. Empty for interior fits.
+    boundary: tuple[tuple[int, float], ...] = ()
 
 
 @dataclass(frozen=True)
