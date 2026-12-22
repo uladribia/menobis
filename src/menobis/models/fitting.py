@@ -180,8 +180,7 @@ def _positive_binomial_mean(q: float, layers: int) -> float:
     """Return M q(1+q)^(M-1)/((1+q)^M-1)."""
     if q == 0.0:
         return 1.0
-    base = 1.0 + q
-    return layers * q * base ** (layers - 1) / (base**layers - 1.0)
+    return float(layers * (q / (1.0 + q)) / -np.expm1(-layers * np.log1p(q)))
 
 
 def _solve_positive_binomial_rate(positive_mean: float, layers: int) -> float:
@@ -1222,14 +1221,6 @@ def _fit_degree_bernoulli(
     if np.any(k_out > max_degree) or np.any(k_in > max_degree):
         msg = "fixed-degree fitting received infeasible degree constraints"
         raise ValueError(msg)
-    if np.any(k_out == max_degree) or np.any(k_in == max_degree):
-        msg = (
-            "fixed-degree fitting received boundary degree constraints; "
-            "degrees equal to the candidate-pair capacity require divergent "
-            "multipliers"
-        )
-        raise ValueError(msg)
-
     if k_out.sum() == 0:
         return DegreeFit(
             node=np.arange(n, dtype=np.uint64),
@@ -1243,10 +1234,11 @@ def _fit_degree_bernoulli(
         )
 
     t0 = time.perf_counter()
-    x_list, y_list, converged, iters = _menobis.fit_degree_bernoulli(
+    x_list, y_list, converged, iters, boundary = _menobis.fit_degree_bernoulli(
         k_out.tolist(), k_in.tolist(), self_loops, tolerance, max_iterations
     )
     result = DegreeFit(
+        boundary=tuple(boundary),
         node=np.arange(n, dtype=np.uint64),
         x=np.asarray(x_list, dtype=np.float64),
         y=np.asarray(y_list, dtype=np.float64),
@@ -1298,7 +1290,7 @@ def _fit_strength_binomial(
     _validate_binomial_feasibility(s_out, s_in, layers, self_loops=self_loops)
     n = len(s_out)
     t0 = time.perf_counter()
-    x_list, y_list, converged, iters = _menobis.fit_strength_binomial(
+    x_list, y_list, converged, iters, boundary = _menobis.fit_strength_binomial(
         s_out.tolist(), s_in.tolist(), layers, self_loops, tolerance, max_iterations
     )
     _log_fit_result(
@@ -1309,6 +1301,7 @@ def _fit_strength_binomial(
         verbose,
     )
     return StrengthFit(
+        boundary=tuple(boundary),
         node=np.arange(n, dtype=np.uint64),
         x=np.array(x_list),
         y=np.array(y_list),
@@ -1459,7 +1452,7 @@ def _fit_degree_events_poisson(
     e = float(k_out.sum())
     t = float(total_events)
     t0 = time.perf_counter()
-    x_list, y_list, converged, iters = _menobis.fit_degree_bernoulli(
+    x_list, y_list, converged, iters, boundary = _menobis.fit_degree_bernoulli(
         k_out.tolist(), k_in.tolist(), self_loops, tolerance, max_iterations
     )
     positive_mean = t / e if e > 0 else 1.0
@@ -1468,6 +1461,7 @@ def _fit_degree_events_poisson(
         "fit_degree_events_poisson", converged, iters, time.perf_counter() - t0, verbose
     )
     return DegreeEventsFit(
+        boundary=tuple(boundary),
         node=np.arange(n, dtype=np.uint64),
         x=np.asarray(x_list, dtype=np.float64),
         y=np.asarray(y_list, dtype=np.float64),
@@ -1507,7 +1501,7 @@ def _fit_degree_events_binomial(
     e = float(k_out.sum())
     t = float(total_events)
     t0 = time.perf_counter()
-    x_list, y_list, converged, iters = _menobis.fit_degree_bernoulli(
+    x_list, y_list, converged, iters, boundary = _menobis.fit_degree_bernoulli(
         k_out.tolist(), k_in.tolist(), self_loops, tolerance, max_iterations
     )
     positive_mean = t / e if e > 0 else 1.0
@@ -1520,6 +1514,7 @@ def _fit_degree_events_binomial(
         verbose,
     )
     return DegreeEventsFit(
+        boundary=tuple(boundary),
         node=np.arange(n, dtype=np.uint64),
         x=np.asarray(x_list, dtype=np.float64),
         y=np.asarray(y_list, dtype=np.float64),
@@ -1573,7 +1568,7 @@ def _fit_degree_events_geometric(
     )
     n = len(k_out)
     t0 = time.perf_counter()
-    x_list, y_list, q, positive_mean, converged, iters = (
+    x_list, y_list, q, positive_mean, converged, iters, boundary = (
         _menobis.fit_degree_events_geometric(
             k_out.tolist(),
             k_in.tolist(),
@@ -1591,6 +1586,7 @@ def _fit_degree_events_geometric(
         verbose,
     )
     return DegreeEventsFit(
+        boundary=tuple(boundary),
         node=np.arange(n, dtype=np.uint64),
         x=np.array(x_list),
         y=np.array(y_list),
@@ -1649,7 +1645,7 @@ def _fit_degree_events_negative_binomial(
     )
     n = len(k_out)
     t0 = time.perf_counter()
-    x_list, y_list, q, positive_mean, converged, iters = (
+    x_list, y_list, q, positive_mean, converged, iters, boundary = (
         _menobis.fit_degree_events_negative_binomial(
             k_out.tolist(),
             k_in.tolist(),
@@ -1668,6 +1664,7 @@ def _fit_degree_events_negative_binomial(
         verbose,
     )
     return DegreeEventsFit(
+        boundary=tuple(boundary),
         node=np.arange(n, dtype=np.uint64),
         x=np.array(x_list),
         y=np.array(y_list),

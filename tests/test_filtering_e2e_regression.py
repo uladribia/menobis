@@ -51,6 +51,8 @@ def test_filtering_across_families_and_constraints(
     net = case["network"]
     c = case["constraints"]
     layers = _LAYERS[family]
+    if family is ModelFamily.B:
+        layers = max(layers, int(net.edges.occ_num.max()))
 
     fit = fit_model(
         family=family,

@@ -73,7 +73,7 @@ def fit_degree_bernoulli(
     self_loops: bool,
     tolerance: float,
     max_iterations: int,
-) -> tuple[list[float], list[float], bool, int]: ...
+) -> tuple[list[float], list[float], bool, int, list[tuple[int, float]]]: ...
 def fit_strength_edges_poisson(
     strength_out: list[float],
     strength_in: list[float],
@@ -235,7 +235,12 @@ def bench_fixed_strength(
     burn_in_sweeps: int,
     sweeps_per_sample: int,
     seed: int,
-) -> tuple[list[int], list[int], list[int], tuple[float, float, int, int, int, int, int, int, float, float]]: ...
+) -> tuple[
+    list[int],
+    list[int],
+    list[int],
+    tuple[float, float, int, int, int, int, int, int, float, float],
+]: ...
 def bench_fixed_strength_with_cost(
     family: str,
     strength_out: list[int],
@@ -259,7 +264,12 @@ def bench_fixed_strength_with_cost(
     burn_in_sweeps: int,
     sweeps_per_sample: int,
     seed: int,
-) -> tuple[list[int], list[int], list[int], tuple[float, float, int, int, int, int, int, int, float, float, float, float]]: ...
+) -> tuple[
+    list[int],
+    list[int],
+    list[int],
+    tuple[float, float, int, int, int, int, int, int, float, float, float, float],
+]: ...
 def sample_custom_poisson(
     sources: list[int],
     targets: list[int],
@@ -462,7 +472,7 @@ def fit_strength_binomial(
     self_loops: bool,
     tolerance: float,
     max_iterations: int,
-) -> tuple[list[float], list[float], bool, int]: ...
+) -> tuple[list[float], list[float], bool, int, list[tuple[int, float]]]: ...
 def filter_strength_geometric(
     x: list[float],
     y: list[float],
@@ -760,7 +770,9 @@ def fit_degree_events_geometric(
     self_loops: bool,
     tolerance: float,
     max_iterations: int,
-) -> tuple[list[float], list[float], float, float, bool, int]: ...
+) -> tuple[
+    list[float], list[float], float, float, bool, int, list[tuple[int, float]]
+]: ...
 def fit_degree_events_negative_binomial(
     degree_out: list[float],
     degree_in: list[float],
@@ -769,7 +781,9 @@ def fit_degree_events_negative_binomial(
     self_loops: bool,
     tolerance: float,
     max_iterations: int,
-) -> tuple[list[float], list[float], float, float, bool, int]: ...
+) -> tuple[
+    list[float], list[float], float, float, bool, int, list[tuple[int, float]]
+]: ...
 def filter_strength_cost_geometric(
     x: list[float],
     y: list[float],
@@ -928,7 +942,6 @@ def fit_partial_strength_cost_poisson_coordinates_full(
     tolerance: float,
     max_iterations: int,
 ) -> tuple[list[int], list[int], list[float], bool, int]: ...
-
 def fit_partial_strength_cost_binomial_coordinates_full(
     strength_out: list[float],
     strength_in: list[float],
@@ -943,7 +956,6 @@ def fit_partial_strength_cost_binomial_coordinates_full(
     tolerance: float,
     max_iterations: int,
 ) -> tuple[list[int], list[int], list[float], bool, int]: ...
-
 def fit_partial_strength_cost_w_coordinates_full(
     strength_out: list[float],
     strength_in: list[float],
@@ -958,7 +970,6 @@ def fit_partial_strength_cost_w_coordinates_full(
     tolerance: float,
     max_iterations: int,
 ) -> tuple[list[int], list[int], list[float], bool, int]: ...
-
 def fit_partial_strength_binomial_full(
     strength_out: list[float],
     strength_in: list[float],
@@ -970,7 +981,6 @@ def fit_partial_strength_binomial_full(
     tolerance: float,
     max_iterations: int,
 ) -> tuple[list[int], list[int], list[float], bool, int]: ...
-
 def fit_partial_strength_edges_binomial_full(
     strength_out: list[float],
     strength_in: list[float],
@@ -983,7 +993,6 @@ def fit_partial_strength_edges_binomial_full(
     tolerance: float,
     max_iterations: int,
 ) -> tuple[list[int], list[int], list[float], bool, int]: ...
-
 def fit_partial_strength_degree_binomial_full(
     strength_out: list[float],
     strength_in: list[float],
@@ -997,7 +1006,6 @@ def fit_partial_strength_degree_binomial_full(
     tolerance: float,
     max_iterations: int,
 ) -> tuple[list[int], list[int], list[float], bool, int]: ...
-
 def fit_partial_strength_edges_w_full(
     strength_out: list[float],
     strength_in: list[float],
@@ -1010,7 +1018,6 @@ def fit_partial_strength_edges_w_full(
     tolerance: float,
     max_iterations: int,
 ) -> tuple[list[int], list[int], list[float], bool, int]: ...
-
 def fit_partial_strength_w_full(
     strength_out: list[float],
     strength_in: list[float],
@@ -1022,7 +1029,6 @@ def fit_partial_strength_w_full(
     tolerance: float,
     max_iterations: int,
 ) -> tuple[list[int], list[int], list[float], bool, int]: ...
-
 def fit_partial_strength_degree_w_full(
     strength_out: list[float],
     strength_in: list[float],
@@ -1036,7 +1042,6 @@ def fit_partial_strength_degree_w_full(
     tolerance: float,
     max_iterations: int,
 ) -> tuple[list[int], list[int], list[float], bool, int]: ...
-
 def absent_strength_edges_geometric(
     x: list[float],
     y: list[float],
@@ -1184,3 +1189,21 @@ def sample_model(
     residual_edges: int | None = None,
     residual_total: int | None = None,
 ) -> tuple[list[int], list[int], list[int]]: ...
+
+_BoundaryParams = tuple[
+    list[float], list[float], list[tuple[int, float]], str, int, bool, float | None
+]
+
+def sample_boundary(
+    params: _BoundaryParams, seed: int
+) -> tuple[list[int], list[int], list[int]]: ...
+def filter_boundary(
+    params: _BoundaryParams,
+    sources: list[int],
+    targets: list[int],
+    counts: list[int],
+    options: tuple[float, float, float, int | None] | None = None,
+) -> tuple[
+    tuple[list[float], list[float], list[float], list[float]],
+    tuple[list[int], list[int], list[float], list[float], list[float]] | None,
+]: ...

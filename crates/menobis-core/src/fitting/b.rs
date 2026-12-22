@@ -1,13 +1,74 @@
 //! Binary and binomial fitting routines.
 
-use super::support::{max_pair_delta, peel_b_strength_saturation, peel_degree_saturation};
-use super::{FitResult, StrengthDegreeFitResult, StrengthEdgesFitResult};
+use super::{StrengthDegreeFitResult, StrengthEdgesFitResult};
 use crate::constraints::mask::PairMask;
+use std::collections::VecDeque;
 
-/// IPF balancing for masked Bernoulli fixed-degree constraints.
-///
-/// Uses `PairMask` for O(N+K) memory. Inner loops still iterate all N
-/// candidates per node (nonlinear Bernoulli sums).
+/// Residual multipliers with (removal step, layer probability) for rows
+/// followed by columns. Step zero is free. The earlier endpoint fixes a pair.
+#[derive(Debug, Clone)]
+pub struct BinomialFit {
+    pub x: Vec<f64>,
+    pub y: Vec<f64>,
+    pub boundary: Vec<(usize, f64)>,
+    pub converged: bool,
+    pub iterations: usize,
+    pub feasible: bool,
+}
+
+impl BinomialFit {
+    /// Occupation probability of one layer on an allowed pair.
+    pub fn probability(&self, i: usize, j: usize) -> f64 {
+        fixed_probability(&self.boundary, self.x.len(), i, j)
+            .unwrap_or_else(|| binary_probability(self.x[i], self.y[j]))
+    }
+}
+
+pub(crate) fn fixed_probability(
+    order: &[(usize, f64)],
+    n: usize,
+    i: usize,
+    j: usize,
+) -> Option<f64> {
+    if order.is_empty() {
+        return None;
+    }
+    let (a, b) = (order[i], order[n + j]);
+    let first = if b.0 == 0 || (a.0 != 0 && a.0 < b.0) {
+        a
+    } else {
+        b
+    };
+    (first.0 != 0).then_some(first.1)
+}
+
+pub(crate) fn binary_probability(x: f64, y: f64) -> f64 {
+    let z = x * y;
+    if z > 1. {
+        1. / (1. + 1. / z)
+    } else {
+        z / (1. + z)
+    }
+}
+
+#[must_use]
+pub fn balance_degree_bernoulli(
+    degree_out: &[f64],
+    degree_in: &[f64],
+    self_loops: bool,
+    tolerance: f64,
+    max_iterations: usize,
+) -> BinomialFit {
+    balance_strength_binomial(
+        degree_out,
+        degree_in,
+        1,
+        self_loops,
+        tolerance,
+        max_iterations,
+    )
+}
+
 #[must_use]
 pub fn balance_sparse_masked_degree_bernoulli(
     degree_out: &[f64],
@@ -15,173 +76,18 @@ pub fn balance_sparse_masked_degree_bernoulli(
     mask: &PairMask,
     tolerance: f64,
     max_iterations: usize,
-) -> FitResult {
-    let n = degree_out.len();
-    let k_avg = degree_out.iter().sum::<f64>() / n.max(1) as f64;
-    let n_free = mask.n_free() as f64 / n.max(1) as f64;
-    let c = if k_avg < n_free {
-        (k_avg / (n_free - k_avg).max(0.01)).sqrt()
-    } else {
-        1.0
-    };
-    let mut x: Vec<f64> = degree_out
-        .iter()
-        .map(|&k| {
-            if k > 0.0 && k_avg > 0.0 {
-                k / k_avg * c
-            } else {
-                0.0
-            }
-        })
-        .collect();
-    let mut y: Vec<f64> = degree_in
-        .iter()
-        .map(|&k| {
-            if k > 0.0 && k_avg > 0.0 {
-                k / k_avg * c
-            } else {
-                0.0
-            }
-        })
-        .collect();
-
-    for iter in 0..max_iterations {
-        let old_x = x.clone();
-        let old_y = y.clone();
-
-        for j in 0..n {
-            if degree_in[j] <= 0.0 {
-                y[j] = 0.0;
-                continue;
-            }
-            let denom: f64 = (0..n)
-                .filter(|&i| !mask.is_masked(i, j))
-                .map(|i| {
-                    let aux = 1.0 + x[i] * y[j];
-                    x[i] / aux
-                })
-                .sum();
-            y[j] = if denom > 0.0 {
-                degree_in[j] / denom
-            } else {
-                0.0
-            };
-        }
-        for i in 0..n {
-            if degree_out[i] <= 0.0 {
-                x[i] = 0.0;
-                continue;
-            }
-            let denom: f64 = (0..n)
-                .filter(|&j| !mask.is_masked(i, j))
-                .map(|j| {
-                    let aux = 1.0 + x[i] * y[j];
-                    y[j] / aux
-                })
-                .sum();
-            x[i] = if denom > 0.0 {
-                degree_out[i] / denom
-            } else {
-                0.0
-            };
-        }
-
-        let delta = max_pair_delta(&x, &old_x, &y, &old_y);
-        let mut max_err = 0.0_f64;
-        for i in 0..n {
-            let pred: f64 = (0..n)
-                .filter(|&j| !mask.is_masked(i, j))
-                .map(|j| binary_probability(x[i], y[j]))
-                .sum();
-            max_err = max_err.max((pred - degree_out[i]).abs());
-        }
-        for j in 0..n {
-            let pred: f64 = (0..n)
-                .filter(|&i| !mask.is_masked(i, j))
-                .map(|i| binary_probability(x[i], y[j]))
-                .sum();
-            max_err = max_err.max((pred - degree_in[j]).abs());
-        }
-        if delta < tolerance || max_err < tolerance {
-            return FitResult {
-                x,
-                y,
-                converged: true,
-                iterations: iter + 1,
-            };
-        }
-    }
-
-    FitResult {
-        x,
-        y,
-        converged: false,
-        iterations: max_iterations,
-    }
+) -> BinomialFit {
+    balance_sparse_masked_strength_binomial(
+        degree_out,
+        degree_in,
+        mask,
+        1,
+        tolerance,
+        max_iterations,
+    )
 }
 
-/// IPF balancing for directed Bernoulli fixed-degree constraints.
-///
-/// Automatically peels degree-saturated nodes (k_i = capacity) before solving
-/// the residual sub-problem, guaranteeing convergence at the boundary.
-///
-/// Delegates to [`balance_sparse_masked_degree_bernoulli`] with appropriate mask.
 #[must_use]
-#[allow(clippy::needless_range_loop)]
-pub fn balance_degree_bernoulli(
-    degree_out: &[f64],
-    degree_in: &[f64],
-    self_loops: bool,
-    tolerance: f64,
-    max_iterations: usize,
-) -> FitResult {
-    let peeling = peel_degree_saturation(degree_out, degree_in, self_loops, 1.0);
-    if peeling.has_saturation {
-        // Solve the reduced problem on excess degrees with the saturated mask
-        let mask = PairMask::from_dense(degree_out.len(), &peeling.mask);
-        let mut result = balance_sparse_masked_degree_bernoulli(
-            &peeling.excess_out,
-            &peeling.excess_in,
-            &mask,
-            tolerance,
-            max_iterations,
-        );
-        // Saturated nodes get multiplier large enough that p_ij ≈ 1
-        let n = degree_out.len();
-        let capacity = if self_loops {
-            n as f64
-        } else {
-            (n.saturating_sub(1)) as f64
-        };
-        for i in 0..n {
-            if degree_out[i] >= capacity - 1e-9 {
-                result.x[i] = 1e6;
-            }
-        }
-        for j in 0..n {
-            if degree_in[j] >= capacity - 1e-9 {
-                result.y[j] = 1e6;
-            }
-        }
-        return result;
-    }
-    let mask = PairMask::from_self_loops(degree_out.len(), self_loops);
-    balance_sparse_masked_degree_bernoulli(degree_out, degree_in, &mask, tolerance, max_iterations)
-}
-
-pub(crate) fn binary_probability(x: f64, y: f64) -> f64 {
-    let z = x * y;
-    z / (1.0 + z)
-}
-
-/// Iterative proportional fitting for binomial(M) fixed-strength constraints.
-///
-/// Automatically peels strength-saturated nodes (s_i = M*capacity) before
-/// solving the residual sub-problem, guaranteeing convergence at the boundary.
-///
-/// Delegates to [`balance_sparse_masked_strength_binomial`] with appropriate mask.
-#[must_use]
-#[allow(clippy::needless_range_loop)]
 pub fn balance_strength_binomial(
     strength_out: &[f64],
     strength_in: &[f64],
@@ -189,39 +95,7 @@ pub fn balance_strength_binomial(
     self_loops: bool,
     tolerance: f64,
     max_iterations: usize,
-) -> FitResult {
-    let peeling = peel_b_strength_saturation(strength_out, strength_in, layers, self_loops);
-    if peeling.has_saturation {
-        let mask = PairMask::from_dense(strength_out.len(), &peeling.mask);
-        let mut result = balance_sparse_masked_strength_binomial(
-            &peeling.excess_out,
-            &peeling.excess_in,
-            &mask,
-            layers,
-            tolerance,
-            max_iterations,
-        );
-        // Saturated nodes get very large multipliers so p_ij -> 1, t_ij -> M
-        let n = strength_out.len();
-        let m = f64::from(layers);
-        let capacity = if self_loops {
-            n as f64
-        } else {
-            (n.saturating_sub(1)) as f64
-        };
-        let max_s = m * capacity;
-        for i in 0..n {
-            if strength_out[i] >= max_s - 1e-9 {
-                result.x[i] = 1e6;
-            }
-        }
-        for j in 0..n {
-            if strength_in[j] >= max_s - 1e-9 {
-                result.y[j] = 1e6;
-            }
-        }
-        return result;
-    }
+) -> BinomialFit {
     let mask = PairMask::from_self_loops(strength_out.len(), self_loops);
     balance_sparse_masked_strength_binomial(
         strength_out,
@@ -233,12 +107,91 @@ pub fn balance_strength_binomial(
     )
 }
 
-/// Masked binomial(M) IPF for partial-constraint fitting.
-///
-/// Uses `PairMask` for O(N+K) memory. Uses log-space geometric damping to
-/// prevent multiplier explosion in ill-conditioned cases.
+// Remove a row/column once. Full margins consume M from each remaining
+// incident margin, empty ones consume only capacity. Queue both changes.
+fn peel(target: &mut [f64], mask: &PairMask, m: f64, order: &mut [(usize, f64)]) -> bool {
+    let n = mask.n();
+    let mut slots: Vec<_> = (0..n)
+        .map(|i| n - mask.masked_cols_in_row(i).len())
+        .chain((0..n).map(|j| n - mask.masked_rows_in_col(j).len()))
+        .collect();
+    let mut pending: VecDeque<_> = (0..2 * n).collect();
+    let mut queued = vec![true; 2 * n];
+    let mut step = 0;
+    while let Some(k) = pending.pop_front() {
+        queued[k] = false;
+        let cap = m * slots[k] as f64;
+        let roundoff = 16. * f64::EPSILON * m * n as f64;
+        if !target[k].is_finite() || target[k] < -roundoff || target[k] > cap + roundoff {
+            return false;
+        }
+        target[k] = target[k].clamp(0., cap);
+        if slots[k] > 1 && target[k] > 0. && target[k] < cap {
+            continue;
+        }
+        // A single remaining cell has known mean, not necessarily a fixed count.
+        let mean = target[k].min(m);
+        step += 1;
+        order[k] = (step, mean / m);
+        target[k] = 0.;
+        for other in 0..n {
+            let (i, j, l) = if k < n {
+                (k, other, n + other)
+            } else {
+                (other, k - n, other)
+            };
+            if order[l].0 != 0 || mask.is_masked(i, j) {
+                continue;
+            }
+            slots[l] -= 1;
+            target[l] -= mean;
+            if !queued[l] {
+                pending.push_back(l);
+                queued[l] = true;
+            }
+        }
+    }
+    true
+}
+
+// One safeguarded Newton update in log odds. The coordinate derivative
+// of sum M*p_ij is sum M*p_ij*(1-p_ij). Maintain a bracket for steep steps.
+fn update(value: f64, goal: f64, partners: &[f64], allowed: impl Fn(usize) -> bool) -> f64 {
+    let mut log = value.ln();
+    let (mut lo, mut hi) = (-700., 700.);
+    for _ in 0..8 {
+        let v = log.exp();
+        let (mut mean, mut slope) = (0., 0.);
+        for (j, &w) in partners.iter().enumerate() {
+            if w == 0. || !allowed(j) {
+                continue;
+            }
+            let p = binary_probability(v, w);
+            mean += p;
+            slope += p * (1. - p);
+        }
+        let err = goal - mean;
+        if err.abs() <= 1e-14 * goal {
+            break;
+        }
+        if err > 0. {
+            lo = log;
+        } else {
+            hi = log;
+        }
+        let next = log + (err / slope).clamp(-4., 4.);
+        log = if next > lo && next < hi {
+            next
+        } else {
+            (lo + hi) * 0.5
+        };
+    }
+    log.exp()
+}
+
+/// Fit E[T_ij] = M*x_i*y_j/(1+x_i*y_j) on admissible cells.
+/// The solver status always tests the original targets, including fixed pairs.
 #[must_use]
-#[allow(clippy::needless_range_loop)]
 pub fn balance_sparse_masked_strength_binomial(
     strength_out: &[f64],
     strength_in: &[f64],
@@ -246,126 +199,71 @@ pub fn balance_sparse_masked_strength_binomial(
     layers: u32,
     tolerance: f64,
     max_iterations: usize,
-) -> FitResult {
-    let n = strength_out.len();
+) -> BinomialFit {
+    let n = mask.n();
     let m = f64::from(layers);
-    let total: f64 = strength_out.iter().sum();
-    let sqrt_t = total.sqrt().max(1.0);
-    let mut x: Vec<f64> = strength_out
-        .iter()
-        .map(|&s| if s > 0.0 { s / sqrt_t } else { 0.0 })
-        .collect();
-    let mut y: Vec<f64> = strength_in
-        .iter()
-        .map(|&s| if s > 0.0 { s / sqrt_t } else { 0.0 })
-        .collect();
-    let k_in: Vec<f64> = strength_in.iter().map(|&s| s / m).collect();
-    let k_out: Vec<f64> = strength_out.iter().map(|&s| s / m).collect();
-    let mut prev_err = f64::INFINITY;
-    let mut damping = 1.0_f64;
-    let residual_check_interval = 50;
-
-    for iter in 0..max_iterations {
-        let mut max_delta = 0.0_f64;
-        for j in 0..n {
-            if k_in[j] <= 0.0 {
-                continue;
-            }
-            let mut denom = 0.0;
-            for i in 0..n {
-                if mask.is_masked(i, j) {
-                    continue;
-                }
-                denom += x[i] / (1.0 + x[i] * y[j]);
-            }
-            let new_y = if denom > 0.0 { k_in[j] / denom } else { 0.0 };
-            if damping < 1.0 && y[j] > 0.0 && new_y > 0.0 {
-                let damped = (y[j].ln() * (1.0 - damping) + new_y.ln() * damping).exp();
-                max_delta = max_delta.max((damped - y[j]).abs());
-                y[j] = damped;
-            } else {
-                max_delta = max_delta.max((new_y - y[j]).abs());
-                y[j] = new_y;
-            }
-        }
-        for i in 0..n {
-            if k_out[i] <= 0.0 {
-                continue;
-            }
-            let mut denom = 0.0;
-            for j in 0..n {
-                if mask.is_masked(i, j) {
-                    continue;
-                }
-                denom += y[j] / (1.0 + x[i] * y[j]);
-            }
-            let new_x = if denom > 0.0 { k_out[i] / denom } else { 0.0 };
-            if damping < 1.0 && x[i] > 0.0 && new_x > 0.0 {
-                let damped = (x[i].ln() * (1.0 - damping) + new_x.ln() * damping).exp();
-                max_delta = max_delta.max((damped - x[i]).abs());
-                x[i] = damped;
-            } else {
-                max_delta = max_delta.max((new_x - x[i]).abs());
-                x[i] = new_x;
-            }
-        }
-
-        if max_delta < tolerance * 1e-6 {
-            return FitResult {
-                x,
-                y,
-                converged: true,
-                iterations: iter + 1,
-            };
-        }
-
-        if (iter + 1) % residual_check_interval == 0 || max_delta < tolerance * 0.01 {
-            let mut max_err = 0.0_f64;
-            for i in 0..n {
-                let mut pred = 0.0;
-                for j in 0..n {
-                    if mask.is_masked(i, j) {
-                        continue;
-                    }
-                    pred += m * x[i] * y[j] / (1.0 + x[i] * y[j]);
-                }
-                max_err = max_err.max((pred - strength_out[i]).abs());
-            }
-            for j in 0..n {
-                let mut pred = 0.0;
-                for i in 0..n {
-                    if mask.is_masked(i, j) {
-                        continue;
-                    }
-                    pred += m * x[i] * y[j] / (1.0 + x[i] * y[j]);
-                }
-                max_err = max_err.max((pred - strength_in[j]).abs());
-            }
-            if max_err < tolerance {
-                return FitResult {
-                    x,
-                    y,
-                    converged: true,
-                    iterations: iter + 1,
-                };
-            }
-            if max_err >= prev_err * 0.99 && damping >= 1.0 {
-                damping = 0.5;
-            } else if max_err >= prev_err * 0.999 && damping < 1.0 {
-                damping = (damping * 0.8).max(0.1);
-            } else if max_err < prev_err * 0.95 && damping < 1.0 {
-                damping = (damping * 1.2).min(1.0);
-            }
-            prev_err = max_err;
-        }
-    }
-
-    FitResult {
-        x,
-        y,
+    let mut fit = BinomialFit {
+        x: vec![0.; n],
+        y: vec![0.; n],
+        boundary: vec![(0, 0.); 2 * n],
         converged: false,
-        iterations: max_iterations,
+        iterations: 0,
+        feasible: false,
+    };
+    let mut target = [strength_out, strength_in].concat();
+    if layers == 0
+        || strength_out.len() != n
+        || strength_in.len() != n
+        || !peel(&mut target, mask, m, &mut fit.boundary)
+    {
+        return fit;
     }
+    fit.feasible = true;
+    let (rows, cols) = target.split_at(n);
+    let free_rows: Vec<_> = (0..n).filter(|&i| rows[i] > 0.).collect();
+    let free_cols: Vec<_> = (0..n).filter(|&j| cols[j] > 0.).collect();
+    for &i in &free_rows {
+        fit.x[i] = 1.;
+    }
+    for &j in &free_cols {
+        fit.y[j] = 1.;
+    }
+    if fit.boundary.iter().all(|k| k.0 == 0) {
+        fit.boundary.clear();
+    }
+    let mut sums = vec![0.; 2 * n];
+    loop {
+        sums.fill(0.);
+        for i in 0..n {
+            for j in 0..n {
+                if mask.is_masked(i, j) {
+                    continue;
+                }
+                let mu = m * fit.probability(i, j);
+                sums[i] += mu;
+                sums[n + j] += mu;
+            }
+        }
+        fit.converged = sums
+            .iter()
+            .zip(strength_out.iter().chain(strength_in))
+            .all(|(s, t)| (s - t).abs() <= tolerance);
+        if fit.converged
+            || fit.iterations >= max_iterations
+            || free_rows.is_empty()
+            || free_cols.is_empty()
+        {
+            break;
+        }
+        for &j in &free_cols {
+            fit.y[j] = update(fit.y[j], cols[j] / m, &fit.x, |i| !mask.is_masked(i, j));
+        }
+        for &i in &free_rows {
+            fit.x[i] = update(fit.x[i], rows[i] / m, &fit.y, |j| !mask.is_masked(i, j));
+        }
+        fit.iterations += 1;
+    }
+    fit
 }
 
 /// Fit B (Binomial) strength-edges using L-BFGS optimization.

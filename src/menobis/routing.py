@@ -428,6 +428,37 @@ def filter_model(
     )
 
 
+def _boundary_params(
+    fit: FitResult, family: ModelFamily, constraint: Constraint
+) -> tuple[
+    list[float], list[float], list[tuple[int, float]], str, int, bool, float | None
+]:
+    from menobis.models.types import DegreeEventsFit, StrengthFit
+
+    if (
+        isinstance(fit, StrengthFit)
+        and constraint == Constraint.STRENGTH
+        and family == ModelFamily.B
+    ):
+        rate = None
+    elif isinstance(fit, DegreeEventsFit) and constraint == Constraint.DEGREE_EVENTS:
+        rate = fit.q
+    else:
+        raise ValueError("fixed margins do not match the requested constraint")
+    layers = fit.layers or 1
+    if fit.family != _fit_variant(family, layers):
+        raise ValueError("fixed margins do not match the requested family")
+    return (
+        fit.x.tolist(),
+        fit.y.tolist(),
+        list(fit.boundary),
+        fit.family,
+        layers,
+        fit.self_loops,
+        rate,
+    )
+
+
 def _fit_variant(family: ModelFamily, layers: int) -> str:
     if layers < 1:
         msg = "layers must be positive"
@@ -1050,6 +1081,13 @@ def _sample_model(
     if fit is None:
         msg = "grand-canonical sampling requires a fit result"
         raise ValueError(msg)
+    if getattr(fit, "boundary", ()):
+        from menobis import _menobis
+        from menobis.models.generation import _edge_table_from_lists
+
+        return _edge_table_from_lists(
+            *_menobis.sample_boundary(_boundary_params(fit, family, constraint), seed)
+        )
     fit_layers = getattr(fit, "layers", None) or layers
     common = {
         "ensemble": "grandcanonical",
@@ -1333,6 +1371,13 @@ def _filter_model(
         msg = "filtering requires ensemble=GRAND_CANONICAL"
         raise UnsupportedModelCaseError(msg)
 
+    if family == ModelFamily.B and constraint in (
+        Constraint.STRENGTH,
+        Constraint.DEGREE_EVENTS,
+    ):
+        layers = getattr(fit, "layers", None) or layers
+        if layers < 1 or np.any(edges.occ_num > layers):
+            raise ValueError("binomial observations cannot exceed layers")
     if fit is None:
         if constraint == Constraint.EDGES_EVENTS:
             fit = _fit_model(
@@ -1368,6 +1413,41 @@ def _filter_model(
         "min_expected": min_expected,
         "max_absent": max_absent,
     }
+    if getattr(fit, "boundary", ()):
+        from menobis import _menobis
+        from menobis.filtering.classify import _classify, _lower_alpha
+        from menobis.filtering.types import Correction, Tail
+
+        options = (
+            (
+                _lower_alpha(alpha, cast(Tail, tail)),
+                min_occupation,
+                min_expected,
+                max_absent,
+            )
+            if detect_absent
+            else None
+        )
+        (up, low, expected, occ), absent = _menobis.filter_boundary(
+            _boundary_params(fit, family, constraint),
+            edges.source.tolist(),
+            edges.target.tolist(),
+            edges.occ_num.tolist(),
+            options,
+        )
+        return _classify(
+            edges,
+            np.asarray(up),
+            np.asarray(low),
+            np.asarray(expected),
+            np.asarray(occ),
+            absent,
+            alpha=alpha,
+            tail=cast(Tail, tail),
+            correction=cast(Correction, correction),
+        )
+    if family == ModelFamily.B and constraint == Constraint.STRENGTH:
+        kwargs["layers"] = layers
     dispatch: dict[tuple[Constraint, str], Callable[..., FilterResult]] = {
         (Constraint.STRENGTH, "poisson"): filtering._filter_strength_poisson,
         (Constraint.STRENGTH, "binomial"): filtering._filter_strength_binomial,

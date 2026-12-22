@@ -240,8 +240,6 @@ pub fn fit_partial_degree(
         tolerance,
         max_iterations,
     );
-    let x = fit.x;
-    let y = fit.y;
     let known_occnum_ones: Vec<f64> = vec![1.0; known_src.len()];
     assemble_result_sparse(
         n,
@@ -249,10 +247,7 @@ pub fn fit_partial_degree(
         known_tgt,
         &known_occnum_ones,
         &mask,
-        |i, j| {
-            let z = x[i] * y[j];
-            z / (1.0 + z)
-        },
+        |i, j| fit.probability(i, j),
         fit.converged,
         fit.iterations,
     )
@@ -966,19 +961,13 @@ pub fn fit_partial_strength_binomial(
         tolerance,
         max_iterations,
     );
-    let x = fit.x;
-    let y = fit.y;
-    let m = f64::from(layers);
     assemble_result_sparse(
         n,
         known_src,
         known_tgt,
         known_occnum,
         &mask,
-        |i, j| {
-            let q = x[i] * y[j];
-            m * q / (1.0 + q)
-        },
+        |i, j| f64::from(layers) * fit.probability(i, j),
         fit.converged,
         fit.iterations,
     )

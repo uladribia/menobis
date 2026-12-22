@@ -1,3 +1,5 @@
+type BoundaryFit = (Vec<f64>, Vec<f64>, bool, usize, Vec<(usize, f64)>);
+type BoundaryEvents = (Vec<f64>, Vec<f64>, f64, f64, bool, usize, Vec<(usize, f64)>);
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
@@ -134,7 +136,7 @@ pub(crate) fn fit_degree_bernoulli(
     self_loops: bool,
     tolerance: f64,
     max_iterations: usize,
-) -> PyResult<FitPair> {
+) -> PyResult<BoundaryFit> {
     if degree_out.len() != degree_in.len() {
         return Err(PyValueError::new_err(
             "degree_out and degree_in must have same length",
@@ -147,7 +149,18 @@ pub(crate) fn fit_degree_bernoulli(
         tolerance,
         max_iterations,
     );
-    Ok((result.x, result.y, result.converged, result.iterations))
+    if !result.feasible {
+        return Err(PyValueError::new_err(
+            "infeasible binomial margins after peeling fixed pairs",
+        ));
+    }
+    Ok((
+        result.x,
+        result.y,
+        result.converged,
+        result.iterations,
+        result.boundary,
+    ))
 }
 
 #[pyfunction]
@@ -591,7 +604,7 @@ pub(crate) fn fit_strength_binomial(
     self_loops: bool,
     tolerance: f64,
     max_iterations: usize,
-) -> (Vec<f64>, Vec<f64>, bool, usize) {
+) -> PyResult<BoundaryFit> {
     let result = balance_strength_binomial(
         &strength_out,
         &strength_in,
@@ -600,7 +613,18 @@ pub(crate) fn fit_strength_binomial(
         tolerance,
         max_iterations,
     );
-    (result.x, result.y, result.converged, result.iterations)
+    if !result.feasible {
+        return Err(PyValueError::new_err(
+            "infeasible binomial margins after peeling fixed pairs",
+        ));
+    }
+    Ok((
+        result.x,
+        result.y,
+        result.converged,
+        result.iterations,
+        result.boundary,
+    ))
 }
 
 /// Fit the grand-canonical EDGES_EVENTS model (all families).
@@ -655,7 +679,7 @@ pub(crate) fn fit_degree_events_geometric(
     self_loops: bool,
     tolerance: f64,
     max_iterations: usize,
-) -> (Vec<f64>, Vec<f64>, f64, f64, bool, usize) {
+) -> PyResult<BoundaryEvents> {
     let result = core_fit_degree_events_geometric(
         &degree_out,
         &degree_in,
@@ -664,14 +688,20 @@ pub(crate) fn fit_degree_events_geometric(
         tolerance,
         max_iterations,
     );
-    (
+    if !result.feasible {
+        return Err(PyValueError::new_err(
+            "infeasible binomial margins after peeling fixed pairs",
+        ));
+    }
+    Ok((
         result.x,
         result.y,
         result.q,
         result.positive_mean,
         result.converged,
         result.iterations,
-    )
+        result.boundary,
+    ))
 }
 
 #[pyfunction]
@@ -684,7 +714,7 @@ pub(crate) fn fit_degree_events_negative_binomial(
     self_loops: bool,
     tolerance: f64,
     max_iterations: usize,
-) -> (Vec<f64>, Vec<f64>, f64, f64, bool, usize) {
+) -> PyResult<BoundaryEvents> {
     let result = core_fit_degree_events_negative_binomial(
         &degree_out,
         &degree_in,
@@ -694,14 +724,20 @@ pub(crate) fn fit_degree_events_negative_binomial(
         tolerance,
         max_iterations,
     );
-    (
+    if !result.feasible {
+        return Err(PyValueError::new_err(
+            "infeasible binomial margins after peeling fixed pairs",
+        ));
+    }
+    Ok((
         result.x,
         result.y,
         result.q,
         result.positive_mean,
         result.converged,
         result.iterations,
-    )
+        result.boundary,
+    ))
 }
 
 type PartialResult = (Vec<u64>, Vec<u64>, Vec<f64>, bool, usize);
