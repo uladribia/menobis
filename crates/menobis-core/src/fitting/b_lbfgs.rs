@@ -138,41 +138,7 @@ fn regularize_one_side(
 /// Returns (ln_z, occupation, expected_weight).
 #[inline]
 fn b_zip_pair_statistics(log_q: f64, log_v: f64, m: u32) -> (f64, f64, f64) {
-    if log_q <= -690.0 || log_v <= -690.0 || m == 0 {
-        return (0.0, 0.0, 0.0);
-    }
-
-    let q = log_q.exp();
-    let v = log_v.exp();
-    let m_f = f64::from(m);
-    let one_plus_q = 1.0 + q;
-
-    // G_B(q) = (1+q)^M - 1
-    let g = one_plus_q.powi(m as i32) - 1.0;
-
-    if g <= 0.0 {
-        return (0.0, 0.0, 0.0);
-    }
-
-    let v_g = v * g;
-
-    // Overflow protection: when v*G is very large
-    if v_g > 1e15 {
-        // Z ≈ v*G, ln(Z) ≈ log_v + ln(G)
-        let ln_z = log_v + g.ln();
-        let occupation = 1.0;
-        // E[t] ≈ M*q*(1+q)^(M-1) / G = M*q/(1+q) * (1+q)^M / ((1+q)^M-1)
-        let expected_weight = m_f * q * one_plus_q.powi(m as i32 - 1) / g;
-        return (ln_z, occupation, expected_weight.min(m_f));
-    }
-
-    let z = 1.0 + v_g;
-    let ln_z = z.ln();
-    let occupation = v_g / z;
-    // q * G'_B(q) = M * q * (1+q)^(M-1)
-    let expected_weight = (v * m_f * q * one_plus_q.powi(m as i32 - 1) / z).min(m_f);
-
-    (ln_z, occupation, expected_weight)
+    super::joint::Family::B(m).statistics(log_q, log_v)
 }
 
 // ---------------------------------------------------------------------------
@@ -410,7 +376,11 @@ fn backtracking_line_search(
             layers,
         );
 
-        if candidate_obj.is_finite() && candidate_obj <= current_obj + c1 * step * directional_deriv
+        if candidate_obj.is_finite()
+            && candidate_obj
+                <= current_obj
+                    + c1 * step * directional_deriv
+                    + 32. * f64::EPSILON * (1. + current_obj.abs())
         {
             return Some((candidate, candidate_grad, candidate_obj));
         }
@@ -537,23 +507,15 @@ pub fn fit_strength_degree_binomial_lbfgs(
         &theta,
         strength_out,
         strength_in,
-        &k_out_target,
-        &k_in_target,
+        degree_out,
+        degree_in,
         mask,
         layers,
     );
 
-    let target_scale = strength_out
-        .iter()
-        .chain(strength_in.iter())
-        .chain(k_out_target.iter())
-        .chain(k_in_target.iter())
-        .copied()
-        .fold(1.0_f64, f64::max);
-    let grad_tol = tolerance * target_scale;
+    let targets = [strength_out, strength_in, degree_out, degree_in].concat();
 
-    let grad_norm = grad.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
-    if grad_norm < grad_tol {
+    if super::support::moments_match(&grad, &targets, tolerance) {
         return theta_to_result(&theta, n, true, 0);
     }
 
@@ -561,7 +523,10 @@ pub fn fit_strength_degree_binomial_lbfgs(
     let mut y_hist: Vec<Vec<f64>> = Vec::new();
     let mut rho_hist: Vec<f64> = Vec::new();
 
-    for iter in 0..max_iterations {
+    // Keep part of the iteration budget for Newton refinement.
+    let mut used = 0;
+    for iter in 0..super::joint::lbfgs_budget(max_iterations, n) {
+        used = iter + 1;
         let direction = lbfgs_direction(&grad, &s_hist, &y_hist, &rho_hist);
 
         let directional_deriv: f64 = grad.iter().zip(direction.iter()).map(|(g, d)| g * d).sum();
@@ -581,8 +546,8 @@ pub fn fit_strength_degree_binomial_lbfgs(
                 obj,
                 strength_out,
                 strength_in,
-                &k_out_target,
-                &k_in_target,
+                degree_out,
+                degree_in,
                 mask,
                 layers,
             ) {
@@ -618,8 +583,8 @@ pub fn fit_strength_degree_binomial_lbfgs(
             obj,
             strength_out,
             strength_in,
-            &k_out_target,
-            &k_in_target,
+            degree_out,
+            degree_in,
             mask,
             layers,
         ) else {
@@ -638,8 +603,8 @@ pub fn fit_strength_degree_binomial_lbfgs(
             &next_theta,
             strength_out,
             strength_in,
-            &k_out_target,
-            &k_in_target,
+            degree_out,
+            degree_in,
             mask,
             layers,
         );
@@ -670,13 +635,21 @@ pub fn fit_strength_degree_binomial_lbfgs(
         grad = recentered_grad;
         obj = recentered_obj;
 
-        let new_grad_norm = grad.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
-        if new_grad_norm < grad_tol {
+        if super::support::moments_match(&grad, &targets, tolerance) {
             return theta_to_result(&theta, n, true, iter + 1);
         }
     }
 
-    theta_to_result(&theta, n, false, max_iterations)
+    let joint = super::joint::Joint {
+        n,
+        target: targets,
+        mask,
+        family: super::joint::Family::B(layers),
+    };
+    if let Some(state) = joint.refine(theta.clone(), tolerance, used, max_iterations) {
+        return state.degree_fit(n, tolerance);
+    }
+    theta_to_result(&theta, n, false, used)
 }
 
 // ---------------------------------------------------------------------------
@@ -815,14 +788,9 @@ pub fn fit_strength_edges_binomial_lbfgs(
         layers,
     );
 
-    let target_scale = strength_out
-        .iter()
-        .chain(strength_in.iter())
-        .copied()
-        .fold(target_edges, f64::max);
-    let grad_tol = tolerance * target_scale;
+    let targets = [strength_out, strength_in, &[target_edges]].concat();
 
-    if grad.iter().map(|v| v.abs()).fold(0.0_f64, f64::max) < grad_tol {
+    if super::support::moments_match(&grad, &targets, tolerance) {
         return b_se_theta_to_result(&theta, n, true, 0);
     }
 
@@ -830,7 +798,9 @@ pub fn fit_strength_edges_binomial_lbfgs(
     let mut y_hist: Vec<Vec<f64>> = Vec::new();
     let mut rho_hist: Vec<f64> = Vec::new();
 
-    for iter in 0..max_iterations {
+    let mut used = 0;
+    for iter in 0..super::joint::lbfgs_budget(max_iterations, n) {
+        used = iter + 1;
         let direction = lbfgs_direction(&grad, &s_hist, &y_hist, &rho_hist);
         let directional_deriv: f64 = grad.iter().zip(direction.iter()).map(|(g, d)| g * d).sum();
 
@@ -927,12 +897,21 @@ pub fn fit_strength_edges_binomial_lbfgs(
         grad = rg;
         obj = ro;
 
-        if grad.iter().map(|v| v.abs()).fold(0.0_f64, f64::max) < grad_tol {
+        if super::support::moments_match(&grad, &targets, tolerance) {
             return b_se_theta_to_result(&theta, n, true, iter + 1);
         }
     }
 
-    b_se_theta_to_result(&theta, n, false, max_iterations)
+    let joint = super::joint::Joint {
+        n,
+        target: targets,
+        mask,
+        family: super::joint::Family::B(layers),
+    };
+    if let Some(state) = joint.refine(theta.clone(), tolerance, used, max_iterations) {
+        return state.edges_fit(n, tolerance);
+    }
+    b_se_theta_to_result(&theta, n, false, used)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -961,7 +940,12 @@ fn b_se_line_search(
             .collect();
         let (co, cg) =
             b_strength_edges_nll_and_gradient(&cand, s_out, s_in, target_edges, mask, layers);
-        if co.is_finite() && co <= current_obj + c1 * step * directional_deriv {
+        if co.is_finite()
+            && co
+                <= current_obj
+                    + c1 * step * directional_deriv
+                    + 32. * f64::EPSILON * (1. + current_obj.abs())
+        {
             return Some((cand, cg, co));
         }
         step *= 0.5;

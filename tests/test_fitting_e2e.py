@@ -52,11 +52,6 @@ from menobis.utilities.synthetic import (
 
 N = 10
 SEED = 54320
-# W strength-edges/degree known to not converge (AGENTS.md)
-W_ZI_XFAIL = pytest.mark.xfail(
-    reason="W Newton solver does not converge with heterogeneous PA-geographic inputs",
-    strict=False,
-)
 
 
 # --- Fixtures ---
@@ -366,9 +361,8 @@ class TestWStrengthCost:
 
 
 class TestWStrengthEdges:
-    """W strength-edges fitting E2E (known convergence issues)."""
+    """W strength-edges fitting E2E."""
 
-    @W_ZI_XFAIL
     def test_sparse(self, sparse_constraints) -> None:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")

@@ -77,15 +77,21 @@ saturated (\(k\approx N\)) settings:
 These are **test-fixture** parameters. The benchmark presets are separate
 and documented in [Practical scaling](../performance/scaling.md#sparsity-regimes).
 
-## Known solver limitations
+## Grand-canonical convergence checks
 
-These are tracked with `xfail` markers in the fitting tests:
+For joint strength–degree and strength–edges fits, check each target separately.
+The acceptance rule for each moment is
+\( |\hat t_i-t_i| \leq \text{tolerance}\,\max(1,|t_i|) \).
+A small residual on the total can hide a poor fit at a low-strength node.
 
-| Model | Limitation |
-|---|---|
-| W strength-edges | Newton solver does not converge with heterogeneous inputs |
-| W strength-degree | Newton solver does not converge with heterogeneous inputs |
-| W/B small-N saturation | small-\(N\) saturation not converging |
+`tests/test_solver_certificates.py` reconstructs the moments from the returned
+multipliers for ME, B and W. Use `pytest --run-heavy tests/test_solver_certificates.py`
+to include the PA-geographic grid through 100 nodes. The three-node saturation
+tests cover a feasible support and an inconsistent set of marginals.
+
+Boundary solutions may require diverging multipliers. Inspect `converged`
+before using an estimate. A failed fit alone cannot establish infeasibility.
+See the [joint solver decision](../decisions/joint-grandcanonical.md).
 
 ## Documentation contract
 

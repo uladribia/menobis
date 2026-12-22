@@ -42,7 +42,7 @@ pub fn w_g(r: f64, layers: u32) -> f64 {
 #[must_use]
 pub fn w_log_g(r: f64, layers: u32) -> f64 {
     let log_a = f64::from(layers) * neg_ln_1m_exp_neg(r);
-    log_a.exp_m1().ln()
+    log_a + (-(-log_a).exp_m1()).ln()
 }
 
 /// Compute independent W expected occupation `M exp(-r) / (1 - exp(-r))`.
@@ -63,8 +63,13 @@ pub fn w_occupation(v: f64, r: f64, layers: u32) -> f64 {
     if !v.is_finite() || v < 0.0 {
         return f64::NAN;
     }
-    let vg = v * w_g(r, layers);
-    vg / (1.0 + vg)
+    let odds = v.ln() + w_log_g(r, layers);
+    let t = (-odds.abs()).exp();
+    if odds > 0. {
+        1. / (1. + t)
+    } else {
+        t / (1. + t)
+    }
 }
 
 /// Compute zero-inflated W expected occupation.
@@ -73,12 +78,11 @@ pub fn w_zip_mean(v: f64, r: f64, layers: u32) -> f64 {
     if !v.is_finite() || v < 0.0 || !r.is_finite() || r <= 0.0 || layers == 0 {
         return f64::NAN;
     }
-    let q = (-r).exp();
-    let m = f64::from(layers);
-    let log_numerator_without_v = m.ln() + q.ln() - (m + 1.0) * (1.0 - q).ln();
-    let numerator = v * log_numerator_without_v.exp();
-    let denominator = 1.0 + v * w_g(r, layers);
-    numerator / denominator
+    let h = -(-f64::from(layers) * neg_ln_1m_exp_neg(r)).exp_m1();
+    if h == 0. {
+        return 0.;
+    }
+    w_occupation(v, r, layers) * (w_mean(r, layers) / h)
 }
 
 /// Compute positive-occupation conditional mean for W degree-events models.

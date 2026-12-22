@@ -3,12 +3,12 @@
 //! Alternating Newton updates on (a, b, γ) with damping.
 //! Memory: O(N). Time per iteration: O(N²). No dense cost matrix.
 
-use rayon::prelude::*;
+use super::joint::{Family, Joint};
 
 use super::me::fit_strength_cost_poisson_coordinates;
 use super::support::coord_distance;
 use super::types::{WFitStatus, WProblemMetrics};
-use super::w::{w_g, w_mean, w_occupation};
+use super::w::w_mean;
 use super::{CostFitOptions, StrengthCostFitResult, WStrengthEdgesFitResult};
 use crate::constraints::mask::PairMask;
 
@@ -952,16 +952,7 @@ fn fit_w_newton_inner(
     }
 }
 
-// ---------------------------------------------------------------------------
-// W Strength-Edges L-BFGS (2N+1 parameters: a, b, ln_λ)
-// ---------------------------------------------------------------------------
-
-/// Fit W strength-edges using bisection over λ with Newton inner solve.
-///
-/// Strategy: bisect over λ; at each λ, solve (a,b) via damped Newton
-/// coordinate-descent (same as `fit_strength_cost_w_lbfgs` inner loop).
-/// The W feasibility constraint (r_ij > 0) is handled naturally by the
-/// Newton inner solver's feasibility projection.
+/// Fit W strength and edge count simultaneously with damped Newton-CG.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn fit_strength_edges_w_lbfgs(
@@ -976,8 +967,6 @@ pub fn fit_strength_edges_w_lbfgs(
     let n = strength_out.len();
     let n_free = mask.n_free() as f64;
     let total = strength_out.iter().sum::<f64>();
-    let r_min = 1e-4_f64;
-    let self_loops = mask.self_loops();
 
     if n == 0
         || target_edges <= 0.0
@@ -988,388 +977,33 @@ pub fn fit_strength_edges_w_lbfgs(
         return w_se_not_solved(n, layers, WFitStatus::Infeasible);
     }
 
-    let m = f64::from(layers);
-    let n_active = if self_loops { n } else { n - 1 };
-
-    // Initialize (a, b)
-    let mut cur_a: Vec<f64> = strength_out
-        .iter()
-        .map(|&s| {
-            if s <= 0.0 {
-                return 10.0;
-            }
-            let avg = s / n_active.max(1) as f64;
-            let q = avg / (avg + m);
-            (-(q.clamp(1e-15, 1.0 - 1e-15)).ln() * 0.5).clamp(r_min, 20.0)
-        })
-        .collect();
-    let mut cur_b: Vec<f64> = strength_in
-        .iter()
-        .map(|&s| {
-            if s <= 0.0 {
-                return 10.0;
-            }
-            let avg = s / n_active.max(1) as f64;
-            let q = avg / (avg + m);
-            (-(q.clamp(1e-15, 1.0 - 1e-15)).ln() * 0.5).clamp(r_min, 20.0)
-        })
-        .collect();
-
-    // Expected edges for given (a, b, lam)
-    #[allow(clippy::needless_range_loop)]
-    let expected_edges_fn = |a: &[f64], b: &[f64], lam: f64| -> f64 {
-        let mut edges = 0.0;
-        for i in 0..n {
-            for j in 0..n {
-                if mask.is_masked(i, j) {
-                    continue;
-                }
-                let r = (a[i] + b[j]).max(r_min);
-                edges += w_occupation(lam, r, layers);
-            }
-        }
-        edges
-    };
-
-    // Bracket λ
-    let avg_weight = total / target_edges;
-    let q_init = avg_weight / (avg_weight + m);
-    let r_hom = -(q_init.clamp(1e-15, 1.0 - 1e-15)).ln();
-    let g_hom = w_g(r_hom, layers);
-    let occ_frac = target_edges / n_free;
-    let lam_est = occ_frac / ((1.0 - occ_frac).max(1e-12) * g_hom.max(1e-12));
-
-    let mut low = 1e-12_f64;
-    let mut high = lam_est.max(1.0);
-    let mut total_iters = 0;
-
-    for _ in 0..40 {
-        let (a, b, _, iters) = w_se_inner_solve(
-            strength_out,
-            strength_in,
-            high,
-            layers,
-            self_loops,
-            tolerance,
-            max_iterations.min(500),
-            &cur_a,
-            &cur_b,
-            r_min,
-        );
-        total_iters += iters;
-        cur_a = a;
-        cur_b = b;
-        let edges = expected_edges_fn(&cur_a, &cur_b, high);
-        if edges >= target_edges || high > 1e30 {
-            break;
-        }
-        low = high;
-        high *= 2.0;
-    }
-
-    // Bisect over λ
-    let mut best_lam = high;
-    let mut best_a = cur_a.clone();
-    let mut best_b = cur_b.clone();
-    let mut best_edge_err = f64::INFINITY;
-
-    for _ in 0..60 {
-        let mid = 0.5 * (low + high);
-        let (a, b, _, iters) = w_se_inner_solve(
-            strength_out,
-            strength_in,
-            mid,
-            layers,
-            self_loops,
-            tolerance,
-            max_iterations.min(500),
-            &cur_a,
-            &cur_b,
-            r_min,
-        );
-        total_iters += iters;
-        let edges = expected_edges_fn(&a, &b, mid);
-        let edge_err = (edges - target_edges).abs();
-        cur_a = a.clone();
-        cur_b = b.clone();
-
-        if edge_err < best_edge_err {
-            best_edge_err = edge_err;
-            best_lam = mid;
-            best_a = a;
-            best_b = b;
-        }
-
-        if edge_err <= tolerance.max(1e-10) {
-            break;
-        }
-        if edges < target_edges {
-            low = mid;
-        } else {
-            high = mid;
-        }
-        if high - low < 1e-12 * high.max(1.0) {
-            break;
-        }
-    }
-
-    w_se_build_result(
-        &best_a,
-        &best_b,
-        best_lam,
+    let problem = Joint {
         n,
-        layers,
+        target: [strength_out, strength_in, &[target_edges]].concat(),
         mask,
-        strength_out,
-        strength_in,
-        target_edges,
-        tolerance,
-        total,
-        total_iters,
-    )
-}
-
-/// Inner Newton coordinate-descent for W strength with fixed λ.
-#[allow(clippy::too_many_arguments)]
-#[allow(clippy::needless_range_loop)]
-fn w_se_inner_solve(
-    strength_out: &[f64],
-    strength_in: &[f64],
-    lam: f64,
-    layers: u32,
-    self_loops: bool,
-    tolerance: f64,
-    max_iterations: usize,
-    a_init: &[f64],
-    b_init: &[f64],
-    r_min: f64,
-) -> (Vec<f64>, Vec<f64>, bool, usize) {
-    let n = strength_out.len();
-    let m = f64::from(layers);
-    let mut a = a_init.to_vec();
-    let mut b = b_init.to_vec();
-    let mut damping = 0.5_f64;
-    let mut prev_err = f64::INFINITY;
-    let mut stall = 0usize;
-
-    for iter in 0..max_iterations {
-        let a_bak = a.clone();
-        let b_bak = b.clone();
-
-        // Precompute min_a for feasibility projection of b
-        let min_a = a.iter().copied().fold(f64::INFINITY, f64::min);
-
-        // Update b[j] in parallel — each j reads a[i] (stable)
-        let new_b: Vec<f64> = (0..n)
-            .into_par_iter()
-            .map(|j| {
-                if strength_in[j] <= 0.0 {
-                    return b[j];
-                }
-                let mut pred = 0.0;
-                let mut dpred = 0.0;
-                for i in 0..n {
-                    if !self_loops && i == j {
-                        continue;
-                    }
-                    let r = (a[i] + b[j]).max(r_min);
-                    let q = (-r).exp();
-                    let omq = 1.0 - q;
-                    if omq <= 1e-15 {
-                        continue;
-                    }
-                    let z = 1.0 + lam * (omq.powf(-m) - 1.0);
-                    let wt = lam * m * q * omq.powf(-(m + 1.0)) / z;
-                    pred += wt;
-                    dpred += w_mean_deriv(r, layers) * lam / z.max(1e-15);
-                }
-                if dpred.abs() > 1e-15 {
-                    let step = -(pred - strength_in[j]) / dpred;
-                    (b[j] + damping * step).max(r_min - min_a)
-                } else {
-                    b[j]
-                }
-            })
-            .collect();
-        b = new_b;
-
-        // Precompute min_b for feasibility projection of a
-        let min_b = b.iter().copied().fold(f64::INFINITY, f64::min);
-
-        // Update a[i] in parallel — each i reads b[j] (stable)
-        let new_a: Vec<f64> = (0..n)
-            .into_par_iter()
-            .map(|i| {
-                if strength_out[i] <= 0.0 {
-                    return a[i];
-                }
-                let mut pred = 0.0;
-                let mut dpred = 0.0;
-                for j in 0..n {
-                    if !self_loops && i == j {
-                        continue;
-                    }
-                    let r = (a[i] + b[j]).max(r_min);
-                    let q = (-r).exp();
-                    let omq = 1.0 - q;
-                    if omq <= 1e-15 {
-                        continue;
-                    }
-                    let z = 1.0 + lam * (omq.powf(-m) - 1.0);
-                    let wt = lam * m * q * omq.powf(-(m + 1.0)) / z;
-                    pred += wt;
-                    dpred += w_mean_deriv(r, layers) * lam / z.max(1e-15);
-                }
-                if dpred.abs() > 1e-15 {
-                    let step = -(pred - strength_out[i]) / dpred;
-                    (a[i] + damping * step).max(r_min - min_b)
-                } else {
-                    a[i]
-                }
-            })
-            .collect();
-        a = new_a;
-
-        // Check convergence in parallel
-        let max_err: f64 = (0..n)
-            .into_par_iter()
-            .map(|i| {
-                let mut p = 0.0;
-                for j in 0..n {
-                    if !self_loops && i == j {
-                        continue;
-                    }
-                    let r = (a[i] + b[j]).max(r_min);
-                    let q = (-r).exp();
-                    let omq = 1.0 - q;
-                    if omq <= 1e-15 {
-                        continue;
-                    }
-                    let z = 1.0 + lam * (omq.powf(-m) - 1.0);
-                    p += lam * m * q * omq.powf(-(m + 1.0)) / z;
-                }
-                (p - strength_out[i]).abs()
-            })
-            .reduce(|| 0.0_f64, f64::max);
-
-        if max_err < tolerance {
-            return (a, b, true, iter + 1);
-        }
-        if max_err < prev_err * 0.999 {
-            stall = 0;
-            if damping < 0.9 {
-                damping = (damping * 1.05).min(0.9);
-            }
-        } else {
-            stall += 1;
-            if stall >= 3 {
-                a = a_bak;
-                b = b_bak;
-                damping *= 0.5;
-                stall = 0;
-                if damping < 1e-6 {
-                    break;
-                }
-            }
-        }
-        prev_err = max_err;
-    }
-    (a, b, false, max_iterations)
-}
-
-#[allow(clippy::too_many_arguments)]
-#[allow(clippy::needless_range_loop)]
-fn w_se_build_result(
-    a: &[f64],
-    b: &[f64],
-    lam: f64,
-    n: usize,
-    layers: u32,
-    mask: &PairMask,
-    s_out: &[f64],
-    s_in: &[f64],
-    target_edges: f64,
-    tolerance: f64,
-    total: f64,
-    iterations: usize,
-) -> WStrengthEdgesFitResult {
-    let r_min = 1e-4;
-    let m = f64::from(layers);
-    let x: Vec<f64> = a.iter().map(|&ai| (-ai).exp()).collect();
-    let y: Vec<f64> = b.iter().map(|&bj| (-bj).exp()).collect();
-
-    let mut max_s_err = 0.0_f64;
-    let mut total_s_err = 0.0_f64;
-    let mut pred_edges = 0.0_f64;
-    let mut min_margin = f64::INFINITY;
-    let mut max_q = 0.0_f64;
-
-    for i in 0..n {
-        let mut row_s = 0.0;
-        for j in 0..n {
-            if mask.is_masked(i, j) {
-                continue;
-            }
-            let r = (a[i] + b[j]).max(r_min);
-            min_margin = min_margin.min(r);
-            let q = (-r).exp();
-            max_q = max_q.max(q);
-            let omq = 1.0 - q;
-            if omq <= 0.0 {
-                continue;
-            }
-            let am = omq.powf(-m);
-            let g = am - 1.0;
-            let z = 1.0 + lam * g;
-            row_s += lam * m * q * omq.powf(-(m + 1.0)) / z;
-            pred_edges += lam * g / z;
-        }
-        let err = (row_s - s_out[i]).abs();
-        max_s_err = max_s_err.max(err);
-        total_s_err += err;
-    }
-    for j in 0..n {
-        let mut col_s = 0.0;
-        for i in 0..n {
-            if mask.is_masked(i, j) {
-                continue;
-            }
-            let r = (a[i] + b[j]).max(r_min);
-            let q = (-r).exp();
-            let omq = 1.0 - q;
-            if omq <= 0.0 {
-                continue;
-            }
-            let z = 1.0 + lam * (omq.powf(-m) - 1.0);
-            col_s += lam * m * q * omq.powf(-(m + 1.0)) / z;
-        }
-        let err = (col_s - s_in[j]).abs();
-        max_s_err = max_s_err.max(err);
-        total_s_err += err;
-    }
-    let edge_residual = pred_edges - target_edges;
-
-    let status = if max_s_err <= tolerance.max(1e-6) * total.max(1.0)
-        && edge_residual.abs() <= tolerance.max(1e-6) * target_edges.max(1.0)
-    {
-        WFitStatus::Solved
-    } else {
-        WFitStatus::Inaccurate
+        family: Family::W(layers),
     };
-
+    let Some(state) = problem.solve(tolerance, max_iterations) else {
+        return w_se_not_solved(n, layers, WFitStatus::Inaccurate);
+    };
+    let errors = &state.grad[..2 * n];
     WStrengthEdgesFitResult {
-        x,
-        y,
-        lam,
+        x: state.params[..n].to_vec(),
+        y: state.params[n..2 * n].to_vec(),
+        lam: state.params[2 * n],
         layers,
-        status,
-        objective: f64::NAN,
-        iterations,
-        min_margin,
-        max_q,
-        max_strength_residual: max_s_err,
-        total_strength_residual: total_s_err,
-        edge_residual,
+        status: if state.error <= tolerance {
+            WFitStatus::Solved
+        } else {
+            WFitStatus::Inaccurate
+        },
+        objective: state.objective,
+        iterations: state.iterations,
+        min_margin: -state.max_q.ln(),
+        max_q: state.max_q,
+        max_strength_residual: errors.iter().fold(0_f64, |m, v| m.max(v.abs())),
+        total_strength_residual: errors.iter().map(|v| v.abs()).sum(),
+        edge_residual: state.grad[2 * n],
         metrics: WProblemMetrics::default(),
     }
 }
@@ -1395,12 +1029,7 @@ fn w_se_not_solved(n: usize, layers: u32, status: WFitStatus) -> WStrengthEdgesF
 // ---------------------------------------------------------------------------
 // W Strength-Degree Newton solver
 // ---------------------------------------------------------------------------
-
-/// Fit W strength-degree using damped Newton coordinate-descent.
-///
-/// Same approach as `w_se_inner_solve` but with 4 per-node multiplier vectors.
-/// Parameters: a[i], b[j] (strength via r_ij = a[i]+b[j] > 0),
-///            z[i], w[j] (occupation multiplier v_ij = z[i]*w[j]).
+/// Fit W strength and degree simultaneously with damped Newton-CG.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn fit_strength_degree_w_newton(
@@ -1441,320 +1070,28 @@ pub fn fit_strength_degree_w_newton_masked(
     max_iterations: usize,
 ) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, bool, usize) {
     let n = strength_out.len();
-    let self_loops = mask.self_loops();
-    let m = f64::from(layers);
-    let r_min = 1e-4_f64;
-    let capacity = if self_loops {
-        n as f64
-    } else {
-        n.saturating_sub(1) as f64
+    let target = [strength_out, strength_in, degree_out, degree_in].concat();
+    let problem = Joint {
+        n,
+        target,
+        mask,
+        family: Family::W(layers),
     };
-
-    let saturated_out: Vec<bool> = degree_out
-        .iter()
-        .map(|&k| k >= capacity - tolerance.max(1e-9))
-        .collect();
-    let saturated_in: Vec<bool> = degree_in
-        .iter()
-        .map(|&k| k >= capacity - tolerance.max(1e-9))
-        .collect();
-
-    let n_active = if self_loops { n } else { n - 1 };
-    let mut a: Vec<f64> = strength_out
-        .iter()
-        .map(|&s| {
-            if s <= 0.0 {
-                return 10.0;
-            }
-            let avg = s / n_active.max(1) as f64;
-            let q = avg / (avg + m);
-            (-(q.clamp(1e-15, 1.0 - 1e-15)).ln() * 0.5).clamp(r_min, 20.0)
-        })
-        .collect();
-    let mut b: Vec<f64> = strength_in
-        .iter()
-        .map(|&s| {
-            if s <= 0.0 {
-                return 10.0;
-            }
-            let avg = s / n_active.max(1) as f64;
-            let q = avg / (avg + m);
-            (-(q.clamp(1e-15, 1.0 - 1e-15)).ln() * 0.5).clamp(r_min, 20.0)
-        })
-        .collect();
-
-    let k_total = degree_out.iter().sum::<f64>().max(1.0);
-    let k_scale = (k_total / n.max(1) as f64).sqrt().max(0.1);
-    let mut z: Vec<f64> = degree_out
-        .iter()
-        .enumerate()
-        .map(|(i, &k)| {
-            if saturated_out[i] {
-                1e30
-            } else {
-                (k / k_total * k_scale).max(1e-12)
-            }
-        })
-        .collect();
-    let mut w: Vec<f64> = degree_in
-        .iter()
-        .enumerate()
-        .map(|(j, &k)| {
-            if saturated_in[j] {
-                1e30
-            } else {
-                (k / k_total * k_scale).max(1e-12)
-            }
-        })
-        .collect();
-
-    let mut damping = 0.3_f64;
-    let mut prev_err = f64::INFINITY;
-    let mut stall = 0_usize;
-
-    for iter in 0..max_iterations {
-        let a_bak = a.clone();
-        let b_bak = b.clone();
-        let z_bak = z.clone();
-        let w_bak = w.clone();
-
-        // Precompute min_a for b feasibility projection
-        let min_a = a.iter().copied().fold(f64::INFINITY, f64::min);
-
-        // Update b[j] (strength_in) in parallel
-        let new_b: Vec<f64> = (0..n)
-            .into_par_iter()
-            .map(|j| {
-                if strength_in[j] <= 0.0 {
-                    return b[j];
-                }
-                let mut pred = 0.0;
-                let mut dpred = 0.0;
-                for i in 0..n {
-                    if mask.is_masked(i, j) {
-                        continue;
-                    }
-                    let r = (a[i] + b[j]).max(r_min);
-                    let q = (-r).exp();
-                    let omq = 1.0 - q;
-                    if omq <= 1e-15 {
-                        continue;
-                    }
-                    let v = z[i] * w[j];
-                    let zz = 1.0 + v * (omq.powf(-m) - 1.0);
-                    let wt = v * m * q * omq.powf(-(m + 1.0)) / zz;
-                    pred += wt;
-                    dpred += w_mean_deriv(r, layers) * v / zz.max(1e-15);
-                }
-                if dpred.abs() > 1e-15 {
-                    let step = -(pred - strength_in[j]) / dpred;
-                    (b[j] + damping * step).max(r_min - min_a)
-                } else {
-                    b[j]
-                }
-            })
-            .collect();
-        b = new_b;
-
-        // Precompute min_b for a feasibility projection
-        let min_b = b.iter().copied().fold(f64::INFINITY, f64::min);
-
-        // Update a[i] (strength_out) in parallel
-        let new_a: Vec<f64> = (0..n)
-            .into_par_iter()
-            .map(|i| {
-                if strength_out[i] <= 0.0 {
-                    return a[i];
-                }
-                let mut pred = 0.0;
-                let mut dpred = 0.0;
-                for j in 0..n {
-                    if mask.is_masked(i, j) {
-                        continue;
-                    }
-                    let r = (a[i] + b[j]).max(r_min);
-                    let q = (-r).exp();
-                    let omq = 1.0 - q;
-                    if omq <= 1e-15 {
-                        continue;
-                    }
-                    let v = z[i] * w[j];
-                    let zz = 1.0 + v * (omq.powf(-m) - 1.0);
-                    let wt = v * m * q * omq.powf(-(m + 1.0)) / zz;
-                    pred += wt;
-                    dpred += w_mean_deriv(r, layers) * v / zz.max(1e-15);
-                }
-                if dpred.abs() > 1e-15 {
-                    let step = -(pred - strength_out[i]) / dpred;
-                    (a[i] + damping * step).max(r_min - min_b)
-                } else {
-                    a[i]
-                }
-            })
-            .collect();
-        a = new_a;
-
-        // Update w[j] (degree_in) via bisection — in parallel
-        let new_w: Vec<f64> = (0..n)
-            .into_par_iter()
-            .map(|j| {
-                if saturated_in[j] {
-                    return 1e30;
-                }
-                if degree_in[j] <= 0.0 {
-                    return w[j];
-                }
-                let target_k = degree_in[j];
-                let mut lo = 0.0_f64;
-                let mut hi = w[j].max(1.0);
-                for _ in 0..40 {
-                    let val: f64 = (0..n)
-                        .filter(|&i| self_loops || i != j)
-                        .map(|i| {
-                            let r = (a[i] + b[j]).max(r_min);
-                            w_occupation(hi * z[i], r, layers)
-                        })
-                        .sum();
-                    if val >= target_k || hi > 1e30 {
-                        break;
-                    }
-                    lo = hi;
-                    hi *= 2.0;
-                }
-                for _ in 0..60 {
-                    let mid = 0.5 * (lo + hi);
-                    let val: f64 = (0..n)
-                        .filter(|&i| self_loops || i != j)
-                        .map(|i| {
-                            let r = (a[i] + b[j]).max(r_min);
-                            w_occupation(mid * z[i], r, layers)
-                        })
-                        .sum();
-                    if val < target_k {
-                        lo = mid;
-                    } else {
-                        hi = mid;
-                    }
-                    if hi - lo < 1e-14 * hi.max(1.0) {
-                        break;
-                    }
-                }
-                0.5 * (lo + hi)
-            })
-            .collect();
-        w = new_w;
-
-        // Update z[i] (degree_out) via bisection — in parallel
-        let new_z: Vec<f64> = (0..n)
-            .into_par_iter()
-            .map(|i| {
-                if saturated_out[i] {
-                    return 1e30;
-                }
-                if degree_out[i] <= 0.0 {
-                    return z[i];
-                }
-                let target_k = degree_out[i];
-                let mut lo = 0.0_f64;
-                let mut hi = z[i].max(1.0);
-                for _ in 0..40 {
-                    let val: f64 = (0..n)
-                        .filter(|&j| self_loops || i != j)
-                        .map(|j| {
-                            let r = (a[i] + b[j]).max(r_min);
-                            w_occupation(hi * w[j], r, layers)
-                        })
-                        .sum();
-                    if val >= target_k || hi > 1e30 {
-                        break;
-                    }
-                    lo = hi;
-                    hi *= 2.0;
-                }
-                for _ in 0..60 {
-                    let mid = 0.5 * (lo + hi);
-                    let val: f64 = (0..n)
-                        .filter(|&j| self_loops || i != j)
-                        .map(|j| {
-                            let r = (a[i] + b[j]).max(r_min);
-                            w_occupation(mid * w[j], r, layers)
-                        })
-                        .sum();
-                    if val < target_k {
-                        lo = mid;
-                    } else {
-                        hi = mid;
-                    }
-                    if hi - lo < 1e-14 * hi.max(1.0) {
-                        break;
-                    }
-                }
-                0.5 * (lo + hi)
-            })
-            .collect();
-        z = new_z;
-
-        // Check convergence in parallel
-        let max_err: f64 = (0..n)
-            .into_par_iter()
-            .map(|i| {
-                let mut ps = 0.0;
-                let mut pk = 0.0;
-                for j in 0..n {
-                    if mask.is_masked(i, j) {
-                        continue;
-                    }
-                    let r = (a[i] + b[j]).max(r_min);
-                    let q = (-r).exp();
-                    let omq = 1.0 - q;
-                    if omq <= 1e-15 {
-                        continue;
-                    }
-                    let v = z[i] * w[j];
-                    let am = omq.powf(-m);
-                    let g = am - 1.0;
-                    let zz = 1.0 + v * g;
-                    ps += v * m * q * omq.powf(-(m + 1.0)) / zz;
-                    pk += v * g / zz;
-                }
-                let mut e = (ps - strength_out[i]).abs();
-                if !saturated_out[i] {
-                    e = e.max((pk - degree_out[i]).abs());
-                }
-                e
-            })
-            .reduce(|| 0.0_f64, f64::max);
-
-        if max_err < tolerance {
-            let x: Vec<f64> = a.iter().map(|&ai| (-ai).exp()).collect();
-            let y: Vec<f64> = b.iter().map(|&bj| (-bj).exp()).collect();
-            return (x, y, z, w, true, iter + 1);
-        }
-        if max_err < prev_err * 0.999 {
-            stall = 0;
-            if damping < 0.9 {
-                damping = (damping * 1.05).min(0.9);
-            }
-        } else {
-            stall += 1;
-            if stall >= 3 {
-                a = a_bak;
-                b = b_bak;
-                z = z_bak;
-                w = w_bak;
-                damping *= 0.5;
-                stall = 0;
-                if damping < 1e-6 {
-                    break;
-                }
-            }
-        }
-        prev_err = max_err;
+    if n == 0 || layers == 0 || problem.target.len() != 4 * n {
+        return (vec![0.; n], vec![0.; n], vec![0.; n], vec![0.; n], false, 0);
     }
-
-    let x: Vec<f64> = a.iter().map(|&ai| (-ai).exp()).collect();
-    let y: Vec<f64> = b.iter().map(|&bj| (-bj).exp()).collect();
-    (x, y, z, w, false, max_iterations)
+    let Some(state) = problem.solve(tolerance, max_iterations) else {
+        return (vec![0.; n], vec![0.; n], vec![0.; n], vec![0.; n], false, 0);
+    };
+    let x = state.params;
+    (
+        x[..n].to_vec(),
+        x[n..2 * n].to_vec(),
+        x[2 * n..3 * n].to_vec(),
+        x[3 * n..].to_vec(),
+        state.error <= tolerance,
+        state.iterations,
+    )
 }
 
 #[cfg(test)]
@@ -1891,7 +1228,7 @@ mod tests {
         // L-BFGS must converge
         assert!(
             new.status == WFitStatus::Solved,
-            "W L-BFGS SE must solve: status={:?}, edge_resid={}, max_s_resid={}",
+            "W Newton-CG SE must solve: status={:?}, edge_resid={}, max_s_resid={}",
             new.status,
             new.edge_residual,
             new.max_strength_residual

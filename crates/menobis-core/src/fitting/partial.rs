@@ -683,7 +683,7 @@ fn fit_masked_strength_cost_poisson_coordinates(
         x: best_fit.x,
         y: best_fit.y,
         gamma: best_gamma,
-        converged: best_delta <= tolerance,
+        converged: best_fit.converged && best_delta <= tolerance,
         iterations: max_iterations,
     }
 }

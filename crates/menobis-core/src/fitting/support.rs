@@ -1,5 +1,15 @@
 //! Shared fitting support helpers.
 
+/// Each likelihood gradient component is a moment residual. A hub or the
+/// global edge count must not set the error allowance of a small node.
+pub(super) fn moments_match(grad: &[f64], targets: &[f64], tol: f64) -> bool {
+    grad.len() == targets.len()
+        && grad
+            .iter()
+            .zip(targets)
+            .all(|(g, t)| g.is_finite() && g.abs() <= tol * t.max(1.))
+}
+
 /// Result of saturation detection: which nodes are saturated and what mask
 /// and excess constraints to use for the residual sub-problem.
 #[derive(Clone, Debug)]

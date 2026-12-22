@@ -1,98 +1,58 @@
-"""Saturation edge-case tests for strength-degree models.
-
-Tests verify correct behavior when some nodes have degree equal to
-the maximum possible (N-1 for no-self-loops, N for self-loops).
-Uses small N=3-5 for exact control.
-"""
-
-import warnings
+"""Saturated nodes force the entire support in this three-node example."""
 
 import numpy as np
 import pytest
 
-from menobis.models.fitting import (
-    _fit_strength_degree_binomial as fit_strength_degree_binomial,
+from menobis.models import Constraint, ModelFamily, fit_model
+
+
+@pytest.mark.parametrize(
+    ("family", "layers"), [(ModelFamily.W, 1), (ModelFamily.ME, 1), (ModelFamily.B, 10)]
 )
-from menobis.models.fitting import (
-    _fit_strength_degree_geometric as fit_strength_degree_geometric,
-)
-from menobis.models.fitting import (
-    _fit_strength_degree_poisson as fit_strength_degree_poisson,
-)
+@pytest.mark.parametrize("feasible", [True, False])
+def test_saturated_support(family: ModelFamily, layers: int, feasible: bool) -> None:
+    """The unique support is 01, 02, 10, 21. Only node 1 sends to node 0."""
 
-
-def _saturated_constraints_n3():
-    """Return feasible constraints with saturated out/in degree for N=3.
-
-    Node 0: k_out=2 (saturated, max=2 with no-self-loops and N=3)
-    Node 1: k_in=2 (saturated)
-    """
-    return (
-        np.array([5.0, 2.0, 3.0]),
-        np.array([3.0, 4.0, 3.0]),
-        np.array([2.0, 1.0, 1.0]),
-        np.array([1.0, 2.0, 1.0]),
-    )
-
-
-class TestMESaturation:
-    """ME handles saturated degree by clamping z/w multipliers high."""
-
-    def test_converges_with_degree_saturation(self) -> None:
-        s_out, s_in, k_out, k_in = _saturated_constraints_n3()
-        fit = fit_strength_degree_poisson(
-            s_out, s_in, k_out, k_in, self_loops=False, tolerance=1e-6
+    # Witness weights 2, 3, 2, 3. Changing s_in[0] to 3 preserves the
+    # grand total but contradicts the forced weight s_out[1] = 2.
+    def solve():
+        return fit_model(
+            family=family,
+            layers=layers,
+            constraint=Constraint.STRENGTH_DEGREE,
+            strength_out=np.array([5.0, 2.0, 3.0]),
+            strength_in=np.array([2.0, 5.0, 3.0] if feasible else [3.0, 4.0, 3.0]),
+            degree_out=np.array([2.0, 1.0, 1.0]),
+            degree_in=np.array([1.0, 2.0, 1.0]),
+            self_loops=False,
+            tolerance=1e-6,
+            max_iterations=100,
         )
-        assert fit.converged
-        # Saturated nodes should have very large z/w multipliers
-        assert fit.z[0] > 1e20
-        assert fit.w[1] > 1e20
 
-    def test_non_saturated_nodes_have_finite_multipliers(self) -> None:
-        s_out, s_in, k_out, k_in = _saturated_constraints_n3()
-        fit = fit_strength_degree_poisson(
-            s_out, s_in, k_out, k_in, self_loops=False, tolerance=1e-6
-        )
-        assert fit.converged
-        # Node 2 is not saturated (k_out=1 < 2)
-        assert fit.z[2] < 1e10
-
-
-class TestWSaturation:
-    """W (geometric) handles saturated degree constraints."""
-
-    @pytest.mark.skip(
-        reason="W Newton solver does not converge at N=3 with saturated degrees"
-    )
-    def test_converges_with_degree_saturation(self) -> None:
-        s_out, s_in, k_out, k_in = _saturated_constraints_n3()
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            fit = fit_strength_degree_geometric(
-                s_out,
-                s_in,
-                k_out,
-                k_in,
-                self_loops=False,
-                tolerance=1e-6,
-                max_iterations=5000,
-            )
-        assert fit.converged
-        assert fit.z[0] > 1e20
-        assert fit.w[1] > 1e20
-
-
-class TestBSaturation:
-    """B (binomial) handles saturated degree constraints."""
-
-    @pytest.mark.skip(reason="B solver does not converge at N=3 with saturated degrees")
-    def test_converges_with_degree_saturation(self) -> None:
-        s_out, s_in, k_out, k_in = _saturated_constraints_n3()
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            fit = fit_strength_degree_binomial(
-                s_out, s_in, k_out, k_in, layers=10, self_loops=False, tolerance=1e-6
-            )
-        assert fit.converged
-        assert fit.z[0] > 1e20
-        assert fit.w[1] > 1e20
+    if not feasible:
+        with pytest.warns(UserWarning, match="did not converge"):
+            assert not solve().converged
+        return
+    fit = solve()
+    assert fit.converged
+    assert np.isfinite([fit.x, fit.y, fit.z, fit.w]).all()
+    for i, j, weight in [
+        (0, 1, 2),
+        (0, 2, 3),
+        (1, 0, 2),
+        (2, 1, 3),
+        (1, 2, 0),
+        (2, 0, 0),
+    ]:
+        q = fit.x[i] * fit.y[j]
+        v = fit.z[i] * fit.w[j]
+        if family == ModelFamily.W:
+            assert q < 1
+            base, mean = 1 / (1 - q), q / (1 - q)
+        elif family == ModelFamily.B:
+            base, mean = (1 + q) ** layers, layers * q / (1 + q)
+        else:
+            base, mean = np.exp(q), q
+        partition = 1 + v * (base - 1)
+        assert 1 - 1 / partition == pytest.approx(float(weight > 0), abs=4e-6)
+        assert v * base * mean / partition == pytest.approx(weight, abs=1e-5)
