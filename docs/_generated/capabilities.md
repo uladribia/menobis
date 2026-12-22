@@ -2,7 +2,7 @@
 
 ## Supported model matrix
 
-_Registry source SHA: `3f67a03` · generated: 2026-12-20T21:58:27+00:00_
+_Registry source SHA: `e12cccf` · generated: 2026-12-21T22:36:48+00:00_
 
 | Ensemble | Family | Constraint | Fit | Sample | Filter | Sampling algorithm |
 |---|---|---|---|---|---|---|
@@ -30,21 +30,21 @@ _Registry source SHA: `3f67a03` · generated: 2026-12-20T21:58:27+00:00_
 | canonical | ME | strength_degree | yes | — | — | n/a |
 | canonical | ME | degree_events | — | — | — | n/a |
 | canonical | ME | edges_events | — | — | — | n/a |
-| microcanonical | ME | strength | — | yes | — | 4-cycle MCMC, variable sweep length |
-| microcanonical | ME | strength_cost | — | yes | — | cost-biased MCMC, variable sweep length |
+| microcanonical | ME | strength | — | yes | — | 4-cycle MCMC, fixed sweep length |
+| microcanonical | ME | strength_cost | — | yes | — | cost-biased MCMC, fixed sweep length |
 | microcanonical | ME | strength_edges | — | yes | — | local moves and capped bridges |
 | microcanonical | ME | strength_degree | — | yes | — | capped first-return trace |
 | microcanonical | ME | degree_events | — | yes | — | directed switches and pair Gibbs |
-| microcanonical | ME | edges_events | — | yes | — | uniform support and pair Gibbs |
-| microcanonical | B | strength | — | yes | — | 4-cycle MCMC, variable sweep length |
-| microcanonical | B | strength_cost | — | yes | — | cost-biased MCMC, variable sweep length |
+| microcanonical | ME | edges_events | — | yes | — | uniform support and allocation dispatcher |
+| microcanonical | B | strength | — | yes | — | 4-cycle MCMC, fixed sweep length |
+| microcanonical | B | strength_cost | — | yes | — | cost-biased MCMC, fixed sweep length |
 | microcanonical | B | strength_edges | — | yes | — | local moves and capped bridges |
 | microcanonical | B | strength_degree | — | yes | — | capped first-return trace |
 | microcanonical | B | degree_events | — | yes | — | directed switches and pair Gibbs |
-| microcanonical | B | edges_events | — | yes | — | uniform support and pair Gibbs |
-| microcanonical | W | strength | — | yes | — | 4-cycle MCMC, variable sweep length |
-| microcanonical | W | strength_cost | — | yes | — | cost-biased MCMC, variable sweep length |
+| microcanonical | B | edges_events | — | yes | — | uniform support and allocation dispatcher |
+| microcanonical | W | strength | — | yes | — | 4-cycle MCMC, fixed sweep length |
+| microcanonical | W | strength_cost | — | yes | — | cost-biased MCMC, fixed sweep length |
 | microcanonical | W | strength_edges | — | yes | — | local moves and capped bridges |
 | microcanonical | W | strength_degree | — | yes | — | capped first-return trace |
 | microcanonical | W | degree_events | — | yes | — | directed switches and pair Gibbs |
-| microcanonical | W | edges_events | — | yes | — | uniform support and pair Gibbs |
+| microcanonical | W | edges_events | — | yes | — | uniform support and allocation dispatcher |

@@ -107,16 +107,19 @@ search interval can trigger `converged=True` even if the estimates still
 miss the requested precision. The returned network's realized cost can
 differ from the mean.
 
-When pairs are fixed, `observed_cost` includes their contribution,
-whereas `expected_cost` estimates the mean on the **residual** network.
-Compare quantities on the same scale by adding
-\(\sum_{(i,j)\in Q}r_{ij}d_{ij}\) to `expected_cost` for the full mean.
-Here \(Q\) is the set of frozen pairs and \(r_{ij}\) their fixed occupations.
+When pairs are fixed, all published quantities are on the **full**
+(observed) scale: `expected_cost = expected_residual_cost + fixed_cost`
+and `cost_residual = |expected_cost - observed_cost|`. The residual-only
+estimate stays available as `expected_residual_cost` for lower-level
+comparisons.
 
-!!! warning "Sweep length and cost estimates"
-    The gamma search uses the same variable-length sweeps as fixed-strength
-    sampling. This can bias cost estimates even in long runs.
-    See [MCMC diagnostics](../performance/mcmc-diagnostics.md#sweep-length).
+!!! note "Sweep length and cost estimates"
+    The gamma search uses the same fixed-length sweeps as fixed-strength
+    sampling (corrected 2026-12), so the sweep chain preserves the tilted
+    target. Convergence of the cost estimate still depends on the
+    estimation-sample count; a collapsed bracket alone no longer reports
+    `converged=True` (see
+    [MCMC diagnostics](../performance/mcmc-diagnostics.md#sweep-length)).
 
 ## Scaling warning
 

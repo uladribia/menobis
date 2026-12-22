@@ -147,6 +147,107 @@ class TestSampleModel:
         )
         assert edges.occ_num.sum() == 60
 
+    def test_canonical_rejects_nonconverged_fit(self):
+        """A non-converged StrengthFit must fail before any RNG use."""
+        import dataclasses
+        from typing import cast
+
+        from menobis.models.types import StrengthFit
+
+        s_out = np.array([10.0, 20.0, 30.0])
+        s_in = np.array([15.0, 25.0, 20.0])
+        fit = fit_model(
+            family=ModelFamily.ME,
+            constraint=Constraint.STRENGTH,
+            strength_out=s_out,
+            strength_in=s_in,
+        )
+        broken = dataclasses.replace(cast("StrengthFit", fit), converged=False)
+        with pytest.raises(ValueError, match="converged"):
+            sample_model(
+                ensemble=Ensemble.CANONICAL,
+                family=ModelFamily.ME,
+                constraint=Constraint.STRENGTH,
+                fit=broken,
+                total_events=60,
+                seed=7,
+            )
+
+    def test_canonical_rejects_nonpoisson_fit_family(self):
+        """Only the Poisson (ME) strength fit feeds canonical sampling."""
+        import dataclasses
+        from typing import cast
+
+        from menobis.models.types import StrengthFit
+
+        s_out = np.array([10.0, 20.0, 30.0])
+        s_in = np.array([15.0, 25.0, 20.0])
+        fit = fit_model(
+            family=ModelFamily.ME,
+            constraint=Constraint.STRENGTH,
+            strength_out=s_out,
+            strength_in=s_in,
+        )
+        broken = dataclasses.replace(cast("StrengthFit", fit), family="binomial")
+        with pytest.raises(UnsupportedModelCaseError, match="poisson"):
+            sample_model(
+                ensemble=Ensemble.CANONICAL,
+                family=ModelFamily.ME,
+                constraint=Constraint.STRENGTH,
+                fit=broken,
+                total_events=60,
+                seed=7,
+            )
+
+    @pytest.mark.parametrize(
+        ("total_events", "match"),
+        [
+            (-1, "nonnegative"),
+            (1.5, "nonnegative integer"),
+            (2**64, "u64"),
+            (True, "integer"),
+        ],
+    )
+    def test_canonical_rejects_invalid_total_events(self, total_events, match):
+        """Hard-count validation must run before any integer coercion."""
+        s_out = np.array([10.0, 20.0, 30.0])
+        s_in = np.array([15.0, 25.0, 20.0])
+        fit = fit_model(
+            family=ModelFamily.ME,
+            constraint=Constraint.STRENGTH,
+            strength_out=s_out,
+            strength_in=s_in,
+        )
+        with pytest.raises((ValueError, TypeError), match=match):
+            sample_model(
+                ensemble=Ensemble.CANONICAL,
+                family=ModelFamily.ME,
+                constraint=Constraint.STRENGTH,
+                fit=fit,
+                total_events=total_events,
+                seed=7,
+            )
+
+    def test_canonical_integral_float_total_is_accepted(self):
+        """Exactly integral floats used by the synthetic helper stay valid."""
+        s_out = np.array([10.0, 20.0, 30.0])
+        s_in = np.array([15.0, 25.0, 20.0])
+        fit = fit_model(
+            family=ModelFamily.ME,
+            constraint=Constraint.STRENGTH,
+            strength_out=s_out,
+            strength_in=s_in,
+        )
+        edges = sample_model(
+            ensemble=Ensemble.CANONICAL,
+            family=ModelFamily.ME,
+            constraint=Constraint.STRENGTH,
+            fit=fit,
+            total_events=60.0,
+            seed=7,
+        )
+        assert edges.occ_num.sum() == 60
+
 
 class TestFilterModel:
     """Test filter_model dispatches correctly."""
@@ -191,4 +292,55 @@ class TestFilterModel:
                 edges,
                 family=ModelFamily.ME,
                 constraint=Constraint.STRENGTH_COST,
+            )
+
+
+class TestCanonicalRejectedSelectors:
+    """Canonical ensemble rejects event-count fits and samplers."""
+
+    @pytest.mark.parametrize(
+        "constraint", [Constraint.DEGREE_EVENTS, Constraint.EDGES_EVENTS]
+    )
+    def test_canonical_fit_rejects_event_constraints(self, constraint):
+        s_out = np.array([10.0, 20.0, 30.0])
+        s_in = np.array([15.0, 25.0, 20.0])
+        with pytest.raises(UnsupportedModelCaseError, match="canonical"):
+            fit_model(
+                ensemble=Ensemble.CANONICAL,
+                family=ModelFamily.ME,
+                constraint=constraint,
+                strength_out=s_out,
+                strength_in=s_in,
+            )
+
+    def test_canonical_sample_rejects_non_strength(self):
+        s_out = np.array([10.0, 20.0, 30.0])
+        s_in = np.array([15.0, 25.0, 20.0])
+        fit = fit_model(
+            family=ModelFamily.ME,
+            constraint=Constraint.STRENGTH,
+            strength_out=s_out,
+            strength_in=s_in,
+        )
+        with pytest.raises(UnsupportedModelCaseError, match="STRENGTH"):
+            sample_model(
+                ensemble=Ensemble.CANONICAL,
+                family=ModelFamily.ME,
+                constraint=Constraint.STRENGTH_EDGES,
+                fit=fit,
+                target_edges=5,
+                seed=1,
+            )
+
+    def test_canonical_rejects_non_me_family(self):
+        s_out = np.array([3.0, 5.0, 4.0])
+        s_in = np.array([4.0, 4.0, 4.0])
+        with pytest.raises(UnsupportedModelCaseError, match="family=ME"):
+            fit_model(
+                ensemble=Ensemble.CANONICAL,
+                family=ModelFamily.B,
+                constraint=Constraint.STRENGTH,
+                strength_out=s_out,
+                strength_in=s_in,
+                layers=2,
             )

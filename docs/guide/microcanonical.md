@@ -73,12 +73,20 @@ assert (sample.num_edges, sample.total_events) == (E, T)
 assert np.all(sample.source != sample.target)
 ```
 
-The support is uniform among allowed sets of size \(E\). In the general
-case the sampler then redistributes \(T\) events by pair Gibbs with
-**20 initial sweeps and 5 more before returning**. The public sweep
-arguments have no effect on this route. The runtime label `exact_direct`
-overstates the guarantee for this allocation. The trivial cases \(E=0\),
-\(E=1\) and \(T=E\) bypass the Gibbs chain when feasible.
+The support is uniform among allowed sets of size \(E\). The occupation
+stage then goes through a shared allocation dispatcher: \(E=0\), \(E=1\),
+\(T=E\), saturated \(B\), exact `W(1)` compositions and exact `B(2)`
+double placements are **direct** draws; everything else runs the pair
+Gibbs chain with the **public sweep arguments** (defaults 50 burn-in and
+10 thinning sweeps). The runtime label follows the allocation method:
+`exact_direct` only when both the support and the allocation are direct,
+`exact_stationary_mcmc` for the finite Gibbs fallback (an invariant
+kernel with remaining finite-run error, not a direct equilibrium draw).
+
+> **Historical (pre-2026-12, revision ≤ 34c9110).** The allocation used
+> hidden 20+5 sweep defaults, ignored the public sweep arguments and
+> labelled every route `exact_direct`. That example is retained as a
+> regression witness only — do not rely on it.
 
 ## Fix degrees or strengths
 

@@ -17,6 +17,7 @@ use rand::Rng;
 use rand::SeedableRng;
 use std::collections::HashSet;
 
+use super::domain::SupportDomain;
 use super::errors::FixedKTError;
 use super::state::DegreeSupportState;
 
@@ -36,14 +37,12 @@ pub fn greedy_directed_initialize(
     out_degrees: &[u32],
     in_degrees: &[u32],
     self_loops: bool,
-    admissible_pairs: Option<&[(u64, u64)]>,
+    domain: SupportDomain<'_>,
+    rng: &mut impl Rng,
 ) -> Result<DegreeSupportState, FixedKTError> {
-    let is_admissible = |s: u64, t: u64| {
-        admissible_pairs
-            .map(|ap| ap.contains(&(s, t)))
-            .unwrap_or(true)
-    };
-    // Try deterministic first, then fall back to randomized attempts.
+    let is_admissible = |s: u64, t: u64| domain.is_admissible(s, t);
+    // Try deterministic first, then fall back to randomized attempts
+    // seeded from the caller's generator (no hardcoded retry seeds).
     if let Ok(state) = try_construct(
         out_degrees,
         in_degrees,
@@ -54,8 +53,6 @@ pub fn greedy_directed_initialize(
         return Ok(state);
     }
 
-    // Randomized retries with different seeds.
-    let mut rng = rand::rngs::StdRng::seed_from_u64(42);
     for attempt in 0..MAX_RETRIES {
         let seed = rng.random::<u64>();
         let mut attempt_rng = rand::rngs::StdRng::seed_from_u64(seed);
@@ -214,7 +211,14 @@ mod tests {
     fn directed_cycle() {
         let out = vec![1u32, 1, 1, 1];
         let inp = vec![1u32, 1, 1, 1];
-        let state = greedy_directed_initialize(&out, &inp, false, None).unwrap();
+        let state = greedy_directed_initialize(
+            &out,
+            &inp,
+            false,
+            SupportDomain::unrestricted(),
+            &mut rand::rngs::StdRng::seed_from_u64(1),
+        )
+        .unwrap();
         assert_eq!(state.edge_count(), 4);
         assert_eq!(state.out_degree_sequence(), out);
         for (i, &d) in inp.iter().enumerate() {
@@ -231,7 +235,14 @@ mod tests {
         for item in inp.iter_mut().skip(1) {
             *item = 1;
         }
-        let state = greedy_directed_initialize(&out, &inp, false, None).unwrap();
+        let state = greedy_directed_initialize(
+            &out,
+            &inp,
+            false,
+            SupportDomain::unrestricted(),
+            &mut rand::rngs::StdRng::seed_from_u64(1),
+        )
+        .unwrap();
         assert_eq!(state.edge_count(), n - 1);
         assert_eq!(state.out_degree_sequence(), out);
         for (i, &d) in inp.iter().enumerate() {
@@ -244,7 +255,14 @@ mod tests {
         let n = 4;
         let out = vec![(n - 1) as u32; n];
         let inp = vec![(n - 1) as u32; n];
-        let state = greedy_directed_initialize(&out, &inp, false, None).unwrap();
+        let state = greedy_directed_initialize(
+            &out,
+            &inp,
+            false,
+            SupportDomain::unrestricted(),
+            &mut rand::rngs::StdRng::seed_from_u64(1),
+        )
+        .unwrap();
         assert_eq!(state.edge_count(), n * (n - 1));
         for i in 0..n {
             for j in 0..n {
@@ -259,7 +277,14 @@ mod tests {
     fn empty_degrees() {
         let out = vec![0u32; 3];
         let inp = vec![0u32; 3];
-        let state = greedy_directed_initialize(&out, &inp, false, None).unwrap();
+        let state = greedy_directed_initialize(
+            &out,
+            &inp,
+            false,
+            SupportDomain::unrestricted(),
+            &mut rand::rngs::StdRng::seed_from_u64(1),
+        )
+        .unwrap();
         assert_eq!(state.edge_count(), 0);
     }
 
@@ -269,7 +294,14 @@ mod tests {
         // tie-breaking picks sub-optimal targets.
         let out = vec![2u32, 1, 1];
         let inp = vec![1u32, 2, 1];
-        let state = greedy_directed_initialize(&out, &inp, false, None).unwrap();
+        let state = greedy_directed_initialize(
+            &out,
+            &inp,
+            false,
+            SupportDomain::unrestricted(),
+            &mut rand::rngs::StdRng::seed_from_u64(1),
+        )
+        .unwrap();
         assert_eq!(state.out_degree_sequence(), out);
         for (i, &d) in inp.iter().enumerate() {
             assert_eq!(state.in_degree(i), d as usize);
@@ -280,8 +312,22 @@ mod tests {
     fn deterministic_reproducibility() {
         let out = vec![2u32, 1, 1];
         let inp = vec![1u32, 2, 1];
-        let a = greedy_directed_initialize(&out, &inp, false, None).unwrap();
-        let b = greedy_directed_initialize(&out, &inp, false, None).unwrap();
+        let a = greedy_directed_initialize(
+            &out,
+            &inp,
+            false,
+            SupportDomain::unrestricted(),
+            &mut rand::rngs::StdRng::seed_from_u64(1),
+        )
+        .unwrap();
+        let b = greedy_directed_initialize(
+            &out,
+            &inp,
+            false,
+            SupportDomain::unrestricted(),
+            &mut rand::rngs::StdRng::seed_from_u64(1),
+        )
+        .unwrap();
         assert_eq!(a.edges, b.edges);
     }
 }

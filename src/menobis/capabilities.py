@@ -115,8 +115,14 @@ def _build_registry() -> dict[
                 optional_arguments=frozenset({"layers", "self_loops"}),
                 result_kind="fit",
             )
-            # Canonical fitting reuses the grand-canonical solver (ME only).
-            if family is ModelFamily.ME:
+            # Canonical fitting reuses the grand-canonical solver. Only ME
+            # has a canonical ensemble, and only for the four strength
+            # constraint variants (DEGREE_EVENTS/EDGES_EVENTS have no
+            # canonical fit: the router rejects them).
+            if family is ModelFamily.ME and constraint not in (
+                Constraint.DEGREE_EVENTS,
+                Constraint.EDGES_EVENTS,
+            ):
                 key = (Verb.FIT, Ensemble.CANONICAL, family, constraint)
                 registry[key] = ModelCapability(
                     supported=True,

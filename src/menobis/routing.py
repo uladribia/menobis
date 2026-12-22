@@ -21,6 +21,40 @@ if TYPE_CHECKING:
     from menobis.filtering.types import FilterResult
     from menobis.models.types import FitResult, SamplingResult, StrengthCostDiagnostics
 
+from menobis.models.validation import (
+    normalize_fixed_pairs as _normalize_fixed_pairs,
+)
+from menobis.models.validation import validate_hard_count as _validate_hard_count
+
+
+def _fixed_pairs_or_none(
+    known_source: NDArray[Any] | None,
+    known_target: NDArray[Any] | None,
+    known_occnum: NDArray[Any] | None,
+    *,
+    node_count: int,
+    self_loops: bool,
+    layers: int | None = None,
+) -> tuple[NDArray[Any], NDArray[Any], NDArray[Any]] | None:
+    """Normalize frozen pairs when supplied, or ``None`` when absent.
+
+    The three arrays are required together or not at all; partial
+    supplies are an error, never a silent ignore.
+    """
+    if known_source is None and known_target is None and known_occnum is None:
+        return None
+    if known_source is None or known_target is None or known_occnum is None:
+        msg = "known_source, known_target and known_occnum must be provided together"
+        raise ValueError(msg)
+    return _normalize_fixed_pairs(
+        node_count,
+        self_loops,
+        known_source,
+        known_target,
+        known_occnum,
+        layers=layers,
+    )
+
 
 def route_model(
     verb: Verb,
@@ -29,7 +63,13 @@ def route_model(
     family: ModelFamily,
     constraint: Constraint,
     **kwargs: Any,  # noqa: ANN401 - unified verb router accepts verb-specific args.
-) -> FitResult | EdgeTable | FilterResult | tuple[EdgeTable, StrengthCostDiagnostics]:
+) -> (
+    FitResult
+    | EdgeTable
+    | FilterResult
+    | tuple[EdgeTable, StrengthCostDiagnostics]
+    | tuple[EdgeTable, str]
+):
     """Route a model workflow by verb, ensemble, family, and constraint.
 
     The SAMPLE verb may additionally return
@@ -157,7 +197,7 @@ def sample_model(
     strength_in: NDArray[Any] | None = None,
     degree_out: NDArray[Any] | None = None,
     degree_in: NDArray[Any] | None = None,
-    total_events: int | None = None,
+    total_events: int | float | None = None,
     target_edges: int | None = None,
     target_cost: float | None = None,
     coord_x: NDArray[Any] | None = None,
@@ -232,7 +272,7 @@ def sample_model_detailed(
     strength_in: NDArray[Any] | None = None,
     degree_out: NDArray[Any] | None = None,
     degree_in: NDArray[Any] | None = None,
-    total_events: int | None = None,
+    total_events: int | float | None = None,
     target_edges: int | None = None,
     target_cost: float | None = None,
     coord_x: NDArray[Any] | None = None,
@@ -307,9 +347,17 @@ def sample_model_detailed(
 
     edges: EdgeTable
     sc_diagnostics: StrengthCostDiagnostics | None
+    et_method_tag: str | None = None
     if isinstance(_result, tuple):
-        _result_cast = cast("tuple[EdgeTable, StrengthCostDiagnostics]", _result)
-        edges, sc_diagnostics = _result_cast
+        first, second = _result
+        if isinstance(second, str):
+            # (EdgeTable, allocation-method tag) from the (E,T) paths.
+            edges = cast("EdgeTable", first)
+            et_method_tag = second
+            sc_diagnostics = None
+        else:
+            _result_cast = cast("tuple[EdgeTable, StrengthCostDiagnostics]", _result)
+            edges, sc_diagnostics = _result_cast
     else:
         edges = cast("EdgeTable", _result)
         sc_diagnostics = None
@@ -317,7 +365,15 @@ def sample_model_detailed(
     if ensemble is Ensemble.MICROCANONICAL:
         if constraint is Constraint.EDGES_EVENTS:
             method = "microcanonical_fixed_et"
-            exactness = SamplingExactness.EXACT_DIRECT
+            # Honest labels (plan task 5.4): exact_direct requires both a
+            # uniform direct support and a direct allocation; the general
+            # Gibbs fallback is an invariant kernel with finite-run error.
+            if et_method_tag is not None and et_method_tag != "gibbs":
+                exactness = SamplingExactness.EXACT_DIRECT
+            elif et_method_tag == "gibbs":
+                exactness = SamplingExactness.EXACT_STATIONARY_MCMC
+            else:
+                exactness = SamplingExactness.EXACT_DIRECT
         elif constraint is Constraint.DEGREE_EVENTS:
             method = "microcanonical_fixed_kt"
             exactness = SamplingExactness.EXACT_STATIONARY_MCMC
@@ -348,6 +404,13 @@ def sample_model_detailed(
 
     # Build diagnostics, including gamma-fit info when available.
     if sc_diagnostics is not None:
+        # Full-scale decomposition: the Rust estimate is residual-only and
+        # observed_cost is full, so publish expected_cost on the observed
+        # scale and derive the residual on that same scale.
+        expected_residual = sc_diagnostics.expected_cost_estimate
+        fixed_cost = sc_diagnostics.fixed_cost
+        expected_full = expected_residual + fixed_cost
+        cost_residual = abs(expected_full - sc_diagnostics.observed_cost)
         diagnostics = SamplingDiagnostics(
             method=method,
             exactness=exactness,
@@ -355,10 +418,12 @@ def sample_model_detailed(
             accepted=sc_diagnostics.accepted,
             proposals=sc_diagnostics.proposals,
             gamma=sc_diagnostics.gamma,
-            expected_cost=sc_diagnostics.expected_cost_estimate,
+            expected_cost=expected_full,
             expected_cost_standard_error=sc_diagnostics.expected_cost_standard_error,
+            expected_residual_cost=expected_residual,
+            fixed_cost=fixed_cost,
             observed_cost=sc_diagnostics.observed_cost,
-            cost_residual=sc_diagnostics.residual,
+            cost_residual=cost_residual,
             converged=sc_diagnostics.converged,
         )
     else:
@@ -482,6 +547,16 @@ def _fit_model(
             raise UnsupportedModelCaseError(msg)
         case Ensemble.CANONICAL if family != ModelFamily.ME:
             msg = "canonical ensemble supports only family=ME"
+            raise UnsupportedModelCaseError(msg)
+        case Ensemble.CANONICAL if constraint in (
+            Constraint.DEGREE_EVENTS,
+            Constraint.EDGES_EVENTS,
+        ):
+            msg = (
+                f"canonical ensemble does not support constraint={constraint!r}; "
+                "supported: STRENGTH, STRENGTH_COST, STRENGTH_EDGES, "
+                "STRENGTH_DEGREE"
+            )
             raise UnsupportedModelCaseError(msg)
         case Ensemble.GRAND_CANONICAL | Ensemble.CANONICAL:
             pass
@@ -662,7 +737,7 @@ def _sample_model(
     strength_in: NDArray[Any] | None = None,
     degree_out: NDArray[Any] | None = None,
     degree_in: NDArray[Any] | None = None,
-    total_events: int | None = None,
+    total_events: int | float | None = None,
     target_edges: int | None = None,
     target_cost: float | None = None,
     coord_x: NDArray[Any] | None = None,
@@ -684,10 +759,15 @@ def _sample_model(
     relative_cost_tolerance: float = 1e-3,
     confidence_multiplier: float = 2.09,
     batch_count: int = 20,
-) -> EdgeTable | tuple[EdgeTable, StrengthCostDiagnostics]:
-    from menobis.data.frames import EdgeTable
+) -> EdgeTable | tuple[EdgeTable, StrengthCostDiagnostics] | tuple[EdgeTable, str]:
+    # Hard-count validation before any integer coercion downstream: every
+    # branch consumes the validated value.
+    if total_events is not None:
+        total_events = _validate_hard_count(total_events, "total_events")
     from menobis.models.generation import (
+        _merge_fixed_residual,
         _sample_degree_events_fixed_kt,
+        _sample_edges_events_fixed_et,
         _sample_fixed_strength_degree_mcmc,
         _sample_fixed_strength_edges_mcmc,
         _sample_model_router,
@@ -728,20 +808,26 @@ def _sample_model(
                     else ("B" if family == ModelFamily.B else "W")
                 )
                 layers_val = int(layers) if fam in ("B", "W") else 1
-                has_fixed = not (
-                    known_source is None or known_target is None or known_occnum is None
+                fixed = _fixed_pairs_or_none(
+                    known_source,
+                    known_target,
+                    known_occnum,
+                    node_count=int(node_count),
+                    self_loops=bool(self_loops),
+                    layers=layers_val if fam == "B" else None,
                 )
-                if not has_fixed:
-                    # Unified Rust router: uniform support + fixed-total Gibbs.
-                    return _sample_model_router(
-                        ensemble="microcanonical",
+                if fixed is None:
+                    # Tagged (E,T) backend: uniform support + allocation
+                    # dispatcher; the exactness label follows the tag.
+                    return _sample_edges_events_fixed_et(
                         family=fam,
-                        constraint="edges_events",
                         node_count=int(node_count),
-                        self_loops=bool(self_loops),
                         residual_edges=int(target_edges),
                         residual_total=int(total_events),
                         layers=layers_val,
+                        self_loops=bool(self_loops),
+                        burn_in_sweeps=burn_in_sweeps,
+                        sweeps_per_sample=sweeps_per_sample,
                         seed=seed,
                     )
                 return _sample_fixed_et_edges_events(
@@ -751,10 +837,10 @@ def _sample_model(
                     total_events=int(total_events),
                     self_loops=bool(self_loops),
                     layers=layers_val,
-                    known_source=known_source,
-                    known_target=known_target,
-                    known_occnum=known_occnum,
+                    fixed=fixed,
                     seed=seed,
+                    burn_in_sweeps=burn_in_sweeps,
+                    sweeps_per_sample=sweeps_per_sample,
                 )
             if constraint is Constraint.STRENGTH:
                 if strength_out is None or strength_in is None:
@@ -762,15 +848,20 @@ def _sample_model(
                         "microcanonical strength requires strength_out and strength_in"
                     )
                     raise ValueError(msg)
-                has_fixed = not (
-                    known_source is None or known_target is None or known_occnum is None
-                )
                 fam = (
                     "ME"
                     if family == ModelFamily.ME
                     else ("B" if family == ModelFamily.B else "W")
                 )
-                if not has_fixed:
+                fixed = _fixed_pairs_or_none(
+                    known_source,
+                    known_target,
+                    known_occnum,
+                    node_count=len(strength_out),
+                    self_loops=bool(self_loops),
+                    layers=int(layers) if fam == "B" else None,
+                )
+                if fixed is None:
                     # Unified Rust router: fixed-strength occupation MCMC.
                     return _sample_model_router(
                         ensemble="microcanonical",
@@ -784,6 +875,7 @@ def _sample_model(
                         burn_in_sweeps=burn_in_sweeps,
                         sweeps_per_sample=sweeps_per_sample,
                     )
+                known_source, known_target, known_occnum = fixed
                 # Generic MCMC backend for fixed-pair cases.
                 return _sample_strength_fixed_strength_mcmc(
                     family=fam,
@@ -816,6 +908,16 @@ def _sample_model(
                     if family == ModelFamily.ME
                     else ("B" if family == ModelFamily.B else "W")
                 )
+                fixed = _fixed_pairs_or_none(
+                    known_source,
+                    known_target,
+                    known_occnum,
+                    node_count=len(strength_out),
+                    self_loops=bool(self_loops),
+                    layers=int(layers) if fam == "B" else None,
+                )
+                if fixed is not None:
+                    known_source, known_target, known_occnum = fixed
                 return _sample_strength_fixed_strength_cost_mcmc(
                     family=fam,
                     strength_out=np.asarray(strength_out, dtype=np.uint64),
@@ -855,6 +957,16 @@ def _sample_model(
                     if family == ModelFamily.ME
                     else ("B" if family == ModelFamily.B else "W")
                 )
+                fixed = _fixed_pairs_or_none(
+                    known_source,
+                    known_target,
+                    known_occnum,
+                    node_count=len(strength_out),
+                    self_loops=bool(self_loops),
+                    layers=int(layers) if fam == "B" else None,
+                )
+                if fixed is not None:
+                    known_source, known_target, known_occnum = fixed
                 # Rust residualizes fixed pairs once and merges positive
                 # fixed pairs back (§16, §27).
                 return _sample_fixed_strength_edges_mcmc(
@@ -893,6 +1005,16 @@ def _sample_model(
                     if family == ModelFamily.ME
                     else ("B" if family == ModelFamily.B else "W")
                 )
+                fixed = _fixed_pairs_or_none(
+                    known_source,
+                    known_target,
+                    known_occnum,
+                    node_count=len(strength_out),
+                    self_loops=bool(self_loops),
+                    layers=int(layers) if fam == "B" else None,
+                )
+                if fixed is not None:
+                    known_source, known_target, known_occnum = fixed
                 # Rust residualizes fixed pairs once and merges positive
                 # fixed pairs back (§45).
                 return _sample_fixed_strength_degree_mcmc(
@@ -919,15 +1041,21 @@ def _sample_model(
                 if total_events is None:
                     msg = "microcanonical DEGREE_EVENTS requires total_events"
                     raise ValueError(msg)
-                has_fixed = not (
-                    known_source is None or known_target is None or known_occnum is None
-                )
                 fam = (
                     "ME"
                     if family == ModelFamily.ME
                     else ("B" if family == ModelFamily.B else "W")
                 )
-                if not has_fixed:
+                n = len(degree_out)
+                fixed = _fixed_pairs_or_none(
+                    known_source,
+                    known_target,
+                    known_occnum,
+                    node_count=n,
+                    self_loops=bool(self_loops),
+                    layers=int(layers) if fam == "B" else None,
+                )
+                if fixed is None:
                     # Unified Rust router: degree-support MCMC + fixed-total Gibbs.
                     return _sample_model_router(
                         ensemble="microcanonical",
@@ -942,73 +1070,67 @@ def _sample_model(
                         burn_in_sweeps=burn_in_sweeps,
                         sweeps_per_sample=sweeps_per_sample,
                     )
-                # ---- fixed-pair residualization ----
-                k_src = np.asarray(known_source, dtype=np.uint64)
-                k_tgt = np.asarray(known_target, dtype=np.uint64)
-                k_occ = np.asarray(known_occnum, dtype=np.uint64)
-                # Fixed contributions to out/in degrees and total T
-                k_out_fix = np.zeros(len(degree_out), dtype=np.int64)
-                k_in_fix = np.zeros(len(degree_in), dtype=np.int64)
-                t_fix = 0
-                for s, t, o in zip(k_src, k_tgt, k_occ, strict=True):
-                    if o > 0:
-                        k_out_fix[int(s)] += 1
-                        k_in_fix[int(t)] += 1
-                        t_fix += int(o)
+                k_src, k_tgt, k_occ = fixed
+                # Fixed contributions to out/in degrees and total T, computed
+                # once from the validated positive occupations.
+                k_out_fix = np.zeros(n, dtype=np.int64)
+                k_in_fix = np.zeros(n, dtype=np.int64)
+                positive = k_occ > 0
+                np.add.at(k_out_fix, k_src[positive].astype(np.int64), 1)
+                np.add.at(k_in_fix, k_tgt[positive].astype(np.int64), 1)
+                t_fix = int(k_occ[positive].sum())
                 # Residual degrees (int64 to avoid uint64 promotion)
                 k_out_res = np.asarray(degree_out, dtype=np.int64) - k_out_fix
                 k_in_res = np.asarray(degree_in, dtype=np.int64) - k_in_fix
                 if (k_out_res < 0).any() or (k_in_res < 0).any():
                     msg = "fixed pairs exceed target degree sequence"
                     raise ValueError(msg)
-                # Cast back to uint32 for the native kernel
-                k_out_res_u32 = k_out_res.astype(np.uint32)
-                k_in_res_u32 = k_in_res.astype(np.uint32)
                 t_res = int(total_events) - t_fix
                 if t_res < 0:
                     msg = "fixed pairs exceed total events"
                     raise ValueError(msg)
-                # Build admissible pair set (exclude fixed positive pairs)
-                n = len(degree_out)
-                fixed_keys = set()
-                for s, t, o in zip(k_src, k_tgt, k_occ, strict=True):
-                    if o > 0:
-                        fixed_keys.add((int(s), int(t)))
-                adm_src, adm_tgt = [], []
-                for i in range(n):
-                    for j in range(n):
-                        if not self_loops and i == j:
-                            continue
-                        if (i, j) in fixed_keys:
-                            continue
-                        adm_src.append(i)
-                        adm_tgt.append(j)
-                # Sample residual
+                # Every frozen coordinate (positive or zero occupation)
+                # leaves the free support domain.
                 residual = _sample_degree_events_fixed_kt(
                     family=fam,
-                    degree_out=k_out_res_u32.tolist(),
-                    degree_in=k_in_res_u32.tolist(),
+                    degree_out=k_out_res.astype(np.uint32).tolist(),
+                    degree_in=k_in_res.astype(np.uint32).tolist(),
                     total_events=t_res,
                     layers=int(layers),
                     seed=seed,
                     self_loops=bool(self_loops),
                     burn_in_sweeps=burn_in_sweeps,
                     sweeps_per_sample=sweeps_per_sample,
+                    excluded_source=k_src.tolist(),
+                    excluded_target=k_tgt.tolist(),
                 )
-                # Merge fixed pairs back
-                pos_mask = k_occ > 0
-                k_src_pos = k_src[pos_mask]
-                k_tgt_pos = k_tgt[pos_mask]
-                k_occ_pos = k_occ[pos_mask]
-                if len(residual) == 0:
-                    return EdgeTable(
-                        source=k_src_pos, target=k_tgt_pos, occ_num=k_occ_pos
+                merged = _merge_fixed_residual(residual, k_src, k_tgt, k_occ)
+                # Full output must reproduce the original hard inputs.
+                if int(merged.occ_num.sum()) != int(total_events):
+                    msg = (
+                        f"merged T={merged.occ_num.sum()} != requested T={total_events}"
                     )
-                return EdgeTable(
-                    source=np.concatenate([residual.source, k_src_pos]),
-                    target=np.concatenate([residual.target, k_tgt_pos]),
-                    occ_num=np.concatenate([residual.occ_num, k_occ_pos]),
+                    raise ValueError(msg)
+                merged_out_deg = np.bincount(
+                    merged.source.astype(np.int64),
+                    weights=(merged.occ_num > 0).astype(np.float64),
+                    minlength=n,
+                ).astype(np.int64)
+                merged_in_deg = np.bincount(
+                    merged.target.astype(np.int64),
+                    weights=(merged.occ_num > 0).astype(np.float64),
+                    minlength=n,
+                ).astype(np.int64)
+                out_ok = np.array_equal(
+                    merged_out_deg, np.asarray(degree_out, dtype=np.int64)
                 )
+                in_ok = np.array_equal(
+                    merged_in_deg, np.asarray(degree_in, dtype=np.int64)
+                )
+                if not (out_ok and in_ok):
+                    msg = "merged output does not reproduce the degree sequence"
+                    raise ValueError(msg)
+                return merged
             msg = (
                 f"microcanonical does not support constraint={constraint!r}; "
                 "supported: STRENGTH, STRENGTH_COST, STRENGTH_EDGES, "
@@ -1028,16 +1150,26 @@ def _sample_model(
                     f"{type(fit).__name__}"
                 )
                 raise TypeError(msg)
+            if not fit.converged:
+                msg = "canonical sampling requires a converged strength fit"
+                raise ValueError(msg)
+            if fit.family != "poisson":
+                msg = (
+                    "canonical sampling supports only the Poisson strength "
+                    f"fit (family='poisson'), got {fit.family!r}"
+                )
+                raise UnsupportedModelCaseError(msg)
             if total_events is None:
                 msg = "canonical sampling requires total_events"
                 raise ValueError(msg)
+            total_events_validated = _validate_hard_count(total_events, "total_events")
             return _sample_model_router(
                 ensemble="canonical",
                 family="ME",
                 constraint="strength",
                 x=fit.x.tolist(),
                 y=fit.y.tolist(),
-                total_events=int(total_events),
+                total_events=total_events_validated,
                 self_loops=fit.self_loops,
                 seed=seed,
             )
@@ -1161,134 +1293,36 @@ def _sample_fixed_et_edges_events(
     total_events: int,
     self_loops: bool,
     layers: int = 1,
-    known_source: NDArray[Any] | None,
-    known_target: NDArray[Any] | None,
-    known_occnum: NDArray[Any] | None,
+    fixed: tuple[NDArray[Any], NDArray[Any], NDArray[Any]],
     seed: int,
-) -> EdgeTable:
+    burn_in_sweeps: int = 50,
+    sweeps_per_sample: int = 10,
+) -> tuple[EdgeTable, str]:
     """Sample the exact microcanonical (E,T) model for any family.
 
-    Applies the shared preprocessing pipeline: fixed (known) pairs are
-    subtracted from the constraints, the residual problem is sampled over
-    the admissible pairs, and fixed pairs are merged back into the result.
-
-    This function is only reached when fixed pairs are present (the
-    no-fixed-pairs case routes through the unified Rust router).
-
-    NOTE: the admissible-pair enumeration below is a known O(N²) Python
-    loop (AGENTS.md dense-matrix policy; todos.md "minor follow-up"). It
-    is intentionally kept as the reachable fixed-pairs fallback and should
-    be migrated to Rust in a follow-up.
+    Rust normalizes and residualizes the frozen pairs exactly once:
+    every frozen coordinate leaves the free domain, the residual is
+    sampled with sparse rank draws (no dense candidate list), positive
+    fixed pairs are merged back with collision rejection, and the full
+    output is verified against the original hard inputs.
     """
-    from menobis.data.frames import EdgeTable
-    from menobis.models.generation import (
-        _sample_b_fixed_et_explicit,
-        _sample_me_fixed_et_explicit,
-        _sample_w_fixed_et_explicit,
+    from menobis.models.generation import _sample_fixed_et_edges_events_fused
+
+    fixed_src, fixed_tgt, fixed_occ = fixed
+    return _sample_fixed_et_edges_events_fused(
+        family=family,
+        node_count=int(node_count),
+        total_edges=int(total_edges),
+        total_events=int(total_events),
+        layers=int(layers),
+        self_loops=bool(self_loops),
+        fixed_source=fixed_src.tolist(),
+        fixed_target=fixed_tgt.tolist(),
+        fixed_occnum=fixed_occ.tolist(),
+        burn_in_sweeps=int(burn_in_sweeps),
+        sweeps_per_sample=int(sweeps_per_sample),
+        seed=int(seed),
     )
-
-    n = int(node_count)
-    e_total = int(total_edges)
-    t_total = int(total_events)
-    sl = bool(self_loops)
-
-    # ---- fixed-pair preprocessing ----
-    k_src = np.asarray(known_source, dtype=np.uint64)
-    k_tgt = np.asarray(known_target, dtype=np.uint64)
-    k_occ = np.asarray(known_occnum, dtype=np.uint64)
-    if not (len(k_src) == len(k_tgt) == len(k_occ)):
-        msg = "known_source, known_target, known_occnum must have same length"
-        raise ValueError(msg)
-    if family == "B" and (k_occ > layers).any():
-        msg = f"B fixed occupation exceeds layer capacity M={layers}"
-        raise ValueError(msg)
-
-    # Fixed contributions to E and T
-    e_fixed = int((k_occ > 0).sum())
-    t_fixed = int(k_occ.sum())
-    if e_fixed > e_total or t_fixed > t_total:
-        msg = (
-            f"fixed pairs contribute E={e_fixed}, T={t_fixed} which exceeds "
-            f"requested E={e_total}, T={t_total}"
-        )
-        raise ValueError(msg)
-    e_res = e_total - e_fixed
-    t_res = t_total - t_fixed
-
-    # Build the admissible (non-fixed) pair set.
-    # O(N²) Python pair enumeration — see NOTE in the docstring above.
-    fixed_keys: set[tuple[int, int]] = {
-        (int(s), int(t)) for s, t in zip(k_src, k_tgt, strict=True)
-    }
-    adm_src: list[int] = []
-    adm_tgt: list[int] = []
-    for i in range(n):
-        for j in range(n):
-            if not sl and i == j:
-                continue
-            if (i, j) in fixed_keys:
-                continue
-            adm_src.append(i)
-            adm_tgt.append(j)
-
-    if e_res > len(adm_src):
-        msg = (
-            f"residual edges ({e_res}) exceed admissible pairs ({len(adm_src)}) "
-            "after removing fixed pairs"
-        )
-        raise ValueError(msg)
-    if e_res > t_res:
-        msg = f"residual total ({t_res}) < residual edges ({e_res})"
-        raise ValueError(msg)
-
-    # Sample the residual graph
-    adm_src_arr = np.asarray(adm_src, dtype=np.uint64)
-    adm_tgt_arr = np.asarray(adm_tgt, dtype=np.uint64)
-    e_dispatch = {
-        "ME": lambda: _sample_me_fixed_et_explicit(
-            adm_src_arr,
-            adm_tgt_arr,
-            residual_edges=e_res,
-            residual_total=t_res,
-            seed=seed,
-        ),
-        "B": lambda: _sample_b_fixed_et_explicit(
-            adm_src_arr,
-            adm_tgt_arr,
-            layers=layers,
-            residual_edges=e_res,
-            residual_total=t_res,
-            seed=seed,
-        ),
-        "W": lambda: _sample_w_fixed_et_explicit(
-            adm_src_arr,
-            adm_tgt_arr,
-            layers=layers,
-            residual_edges=e_res,
-            residual_total=t_res,
-            seed=seed,
-        ),
-    }
-    residual = e_dispatch[family]()
-
-    # ---- merge fixed pairs back (drop fixed zeros: occ_num == 0) ----
-    pos_mask = k_occ > 0
-    k_src_pos = k_src[pos_mask]
-    k_tgt_pos = k_tgt[pos_mask]
-    k_occ_pos = k_occ[pos_mask]
-    if len(residual) == 0:
-        return EdgeTable(source=k_src_pos, target=k_tgt_pos, occ_num=k_occ_pos)
-    merged = EdgeTable(
-        source=np.concatenate([residual.source, k_src_pos]),
-        target=np.concatenate([residual.target, k_tgt_pos]),
-        occ_num=np.concatenate([residual.occ_num, k_occ_pos]),
-    )
-    # Final validation: total E and T must match the original request
-    assert len(merged) == e_total, f"merged E={len(merged)} != requested E={e_total}"
-    assert int(merged.occ_num.sum()) == t_total, (
-        f"merged T={merged.occ_num.sum()} != requested T={t_total}"
-    )
-    return merged
 
 
 def _node_count(edges: EdgeTable) -> int:

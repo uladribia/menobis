@@ -36,7 +36,8 @@ Read it alongside the algorithm and the [sampling limitations](../performance/mc
 | Label | Interpretation |
 |---|---|
 | `exact_independent` | Grand-canonical occupations are independent given the fitted parameters. |
-| `exact_direct` | Canonical ME uses a direct multinomial draw. The same label currently appears for microcanonical `EDGES_EVENTS`, where occupations generally use finite Gibbs sampling. |
+| `exact_direct` | Direct draws on every stage: canonical ME (direct multinomial) and microcanonical `EDGES_EVENTS` when the allocation dispatcher takes a direct branch. |
+| `exact_stationary_mcmc` | An invariant kernel with remaining finite-run error: general Gibbs allocations and all other microcanonical MCMC routes. The label does **not** guarantee a direct equilibrium draw. |
 | `exact_stationary_mcmc` | The route uses MCMC. The label alone cannot establish invariance at sweep boundaries, connectivity or adequate mixing. |
 
 ## Microcanonical arguments

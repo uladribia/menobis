@@ -21,13 +21,15 @@
 //! thinned sample
 //! ```
 
+pub mod allocation;
 pub mod chain;
 pub mod errors;
 pub mod initializer;
 pub mod pair_conditional;
 pub mod state;
 
-pub use chain::{sample_fixed_total, FixedTotalChain};
+pub use allocation::{allocate_fixed_total_with_rng, sample_fixed_total, AllocationMethod};
+pub use chain::FixedTotalChain;
 pub use errors::FixedTotalError;
 pub use pair_conditional::sample_split;
 pub use state::FixedTotalState;

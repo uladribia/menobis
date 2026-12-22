@@ -78,11 +78,79 @@ impl OccupationFamily {
 
     /// Difference of log base measures: `ln d(new) − ln d(old)`.
     ///
-    /// Used for local Metropolis acceptance.  Defaults to computing the
-    /// full difference; subclasses or future specialisation may replace
-    /// this with a cheaper ratio.
+    /// Unit jumps use stable local formulas evaluated at the lower
+    /// endpoint `t` (plan task 7a):
+    ///
+    /// | Family | stable f64 unit increment from `t` to `t + 1` |
+    /// |---|---|
+    /// | ME | `−ln(t + 1)` |
+    /// | B | `ln(M − t) − ln(t + 1)` for `t < M` (else `−∞`) |
+    /// | W | `ln_1p((M − 1) / (t + 1))`, exactly `0` for `M = 1` |
+    ///
+    /// Decreases negate the unit increment at the smaller endpoint; for
+    /// `B` near balance the increment uses `ln_1p((a−b)/b)` with a signed
+    /// wide integer difference (`a = M − t`, `b = t + 1`, used when
+    /// `|a − b| ≤ b/2`) to avoid rounding the argument toward −1. Jumps
+    /// of magnitude greater than one keep the full log difference.
+    /// Equal endpoints return `0.0` exactly.
     pub fn delta_log_base_measure(&self, old: OccNum, new: OccNum) -> f64 {
-        self.log_base_measure(new) - self.log_base_measure(old)
+        if old == new {
+            return 0.0;
+        }
+        // Magnitude of the jump via checked wide-integer difference
+        // (no u64 overflow near the representable extremes).
+        let magnitude = if new > old {
+            i128::from(new) - i128::from(old)
+        } else {
+            i128::from(old) - i128::from(new)
+        };
+        if magnitude == 1 {
+            let (t_low, increasing) = if new > old { (old, true) } else { (new, false) };
+            let unit = self.unit_log_ratio(t_low);
+            if increasing {
+                unit
+            } else {
+                -unit
+            }
+        } else {
+            self.log_base_measure(new) - self.log_base_measure(old)
+        }
+    }
+
+    /// Stable degeneracy log-ratio for a unit occupation increase
+    /// `t → t + 1` at the lower endpoint `t`.
+    fn unit_log_ratio(&self, t: OccNum) -> f64 {
+        match self {
+            Self::ME => -(t as f64 + 1.0).ln(),
+            Self::B { layers } => {
+                let m = *layers as OccNum;
+                if t >= m {
+                    // t + 1 exceeds the layer capacity: illegal endpoint.
+                    return f64::NEG_INFINITY;
+                }
+                let a = m - t; // checked above: t < m
+                let b = match t.checked_add(1) {
+                    Some(b) => b,
+                    None => return f64::NEG_INFINITY,
+                };
+                let diff = i128::from(a) - i128::from(b);
+                if diff.unsigned_abs() <= u128::from(b / 2) {
+                    // Near balance: ln_1p((a−b)/b) keeps precision.
+                    (diff as f64 / b as f64).ln_1p()
+                } else {
+                    (a as f64).ln() - (b as f64).ln()
+                }
+            }
+            Self::W { layers } => {
+                let m_minus_1 = u64::from(*layers - 1);
+                let ratio = match t.checked_add(1) {
+                    Some(t1) => m_minus_1 as f64 / t1 as f64,
+                    // At the u64 extreme the analytic limit is (M−1)/t.
+                    None => m_minus_1 as f64 / t as f64,
+                };
+                ratio.ln_1p()
+            }
+        }
     }
 }
 
@@ -143,6 +211,128 @@ mod tests {
         let f = OccupationFamily::W { layers: 3 };
         for t in 0..5u64 {
             assert!((f.log_base_measure(t) - w_log_base(t, 3)).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn unit_deltas_match_enumerated_weights() {
+        // Legal small counts against independently enumerated
+        // factorial/binomial weights (plan task 7a).
+        for t in 0..12u64 {
+            let d = OccupationFamily::ME.delta_log_base_measure(t, t + 1);
+            let expected = -(t as f64 + 1.0).ln();
+            assert!((d - expected).abs() < 1e-12, "ME t={t}: {d} vs {expected}");
+
+            for m in [1u32, 2, 3, 5] {
+                if t < m as u64 {
+                    let d = OccupationFamily::B { layers: m }.delta_log_base_measure(t, t + 1);
+                    let expected = ((m as u64 - t) as f64).ln() - (t as f64 + 1.0).ln();
+                    assert!((d - expected).abs() < 1e-12, "B M={m} t={t}");
+                }
+                let d = OccupationFamily::W { layers: m }.delta_log_base_measure(t, t + 1);
+                let expected = ((m as f64 - 1.0) / (t as f64 + 1.0)).ln_1p();
+                assert!((d - expected).abs() < 1e-12, "W M={m} t={t}");
+            }
+        }
+    }
+
+    #[test]
+    fn forward_reverse_cancellation() {
+        for family in [
+            OccupationFamily::ME,
+            OccupationFamily::B { layers: 3 },
+            OccupationFamily::W { layers: 1 },
+            OccupationFamily::W { layers: 4 },
+        ] {
+            for t in 0..10u64 {
+                // Only legal endpoints participate in the cancellation
+                // check (B saturation is an -inf/+inf pair).
+                let legal = match family {
+                    OccupationFamily::B { layers } => t < u64::from(layers),
+                    _ => true,
+                };
+                if !legal {
+                    continue;
+                }
+                let up = family.delta_log_base_measure(t, t + 1);
+                let down = family.delta_log_base_measure(t + 1, t);
+                assert!((up + down).abs() < 1e-12, "{family:?} t={t}");
+            }
+        }
+    }
+
+    #[test]
+    fn equal_endpoints_return_zero_exactly() {
+        for family in [
+            OccupationFamily::ME,
+            OccupationFamily::B { layers: 2 },
+            OccupationFamily::W { layers: 3 },
+        ] {
+            for t in [0u64, 1, 7] {
+                assert_eq!(family.delta_log_base_measure(t, t), 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn b_saturation_is_negative_infinity() {
+        // Unit increase at the capacity is illegal: -inf.
+        assert_eq!(
+            OccupationFamily::B { layers: 2 }.delta_log_base_measure(2, 3),
+            f64::NEG_INFINITY
+        );
+        // Decreasing out of an illegal endpoint gives +inf.
+        assert_eq!(
+            OccupationFamily::B { layers: 2 }.delta_log_base_measure(3, 2),
+            f64::INFINITY
+        );
+        // M = 1: B behaves like Bernoulli; 0 -> 1 is a no-op ratio.
+        assert_eq!(
+            OccupationFamily::B { layers: 1 }.delta_log_base_measure(0, 1),
+            0.0
+        );
+    }
+
+    #[test]
+    fn w1_unit_delta_is_exactly_zero() {
+        let family = OccupationFamily::W { layers: 1 };
+        for t in 0..64u64 {
+            assert_eq!(family.delta_log_base_measure(t, t + 1), 0.0);
+        }
+    }
+
+    #[test]
+    fn large_values_use_analytic_ratios() {
+        // Near u64::MAX the lgamma reference is meaningless; compare
+        // against analytic ratios instead (plan task 7a).
+        let t = u64::MAX - 8;
+        // ME: delta = -ln(t+1) (no u64 overflow).
+        let me = OccupationFamily::ME.delta_log_base_measure(t, t + 1);
+        let me_expected = -(t as f64 + 1.0f64).ln();
+        assert!((me - me_expected).abs() <= 1e-9 * me_expected.abs());
+
+        // W: delta = ln_1p((M-1)/(t+1)) ~ (M-1)/(t+1), tiny and positive.
+        for m in [1u32, 2, 5] {
+            let w = OccupationFamily::W { layers: m }.delta_log_base_measure(t, t + 1);
+            let expected = ((m as f64 - 1.0) / (t as f64 + 1.0)).ln_1p();
+            assert!((w - expected).abs() < 1e-15, "W M={m}: {w} vs {expected}");
+            assert!(w.is_finite());
+        }
+    }
+
+    #[test]
+    fn multi_step_jumps_keep_full_difference() {
+        // Jumps of magnitude > 1 must keep the exact log difference.
+        for family in [
+            OccupationFamily::ME,
+            OccupationFamily::B { layers: 5 },
+            OccupationFamily::W { layers: 3 },
+        ] {
+            for (old, new) in [(0u64, 4u64), (2, 9), (9, 2), (5, 5)] {
+                let d = family.delta_log_base_measure(old, new);
+                let full = family.log_base_measure(new) - family.log_base_measure(old);
+                assert_eq!(d, full, "{family:?} {old}->{new}");
+            }
         }
     }
 

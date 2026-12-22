@@ -80,10 +80,10 @@ SAMPLE_SEMANTICS: dict[tuple[Ensemble, Constraint], str] = {
     ),
     (Ensemble.CANONICAL, Constraint.STRENGTH): ("direct multinomial, T fixed"),
     (Ensemble.MICROCANONICAL, Constraint.STRENGTH): (
-        "4-cycle MCMC, variable sweep length"
+        "4-cycle MCMC, fixed sweep length"
     ),
     (Ensemble.MICROCANONICAL, Constraint.STRENGTH_COST): (
-        "cost-biased MCMC, variable sweep length"
+        "cost-biased MCMC, fixed sweep length"
     ),
     (Ensemble.MICROCANONICAL, Constraint.STRENGTH_EDGES): (
         "local moves and capped bridges"
@@ -95,7 +95,7 @@ SAMPLE_SEMANTICS: dict[tuple[Ensemble, Constraint], str] = {
         "directed switches and pair Gibbs"
     ),
     (Ensemble.MICROCANONICAL, Constraint.EDGES_EVENTS): (
-        "uniform support and pair Gibbs"
+        "uniform support and allocation dispatcher"
     ),
 }
 
@@ -140,14 +140,6 @@ def _check(
     verb: Verb, ensemble: Ensemble, family: ModelFamily, constraint: Constraint
 ) -> str:
     """Report whether the public router accepts this operation."""
-    # _fit_model restricts both event-count fits to the grand canonical
-    # ensemble, although the registry currently includes all six ME fits.
-    if (
-        verb is Verb.FIT
-        and ensemble is Ensemble.CANONICAL
-        and constraint in (Constraint.DEGREE_EVENTS, Constraint.EDGES_EVENTS)
-    ):
-        return "—"
     cap = REGISTRY.get((verb, ensemble, family, constraint))
     return "yes" if cap is not None and cap.supported else "\u2014"
 
@@ -198,6 +190,10 @@ def generate_capabilities() -> str:
             continue
         if REGISTRY[(verb, ensemble, family, constraint)].supported:
             cells.add((ensemble, family, constraint))
+    # Keep all six canonical ME display combinations visible; the two
+    # unsupported rows must show dashes (queried from the registry).
+    for constraint in CONSTRAINT_ORDER:
+        cells.add((Ensemble.CANONICAL, ModelFamily.ME, constraint))
     ordered = sorted(cells, key=lambda t: _row_key(*t))
 
     for ensemble, family, constraint in ordered:

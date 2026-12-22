@@ -102,7 +102,11 @@ def multinomial(
         bool, Option("--quiet", help="Suppress progress messages.")
     ] = False,
 ) -> None:
-    """Generate a multinomial fixed-strength ME sample."""
+    """Generate a canonical ME sample with fixed total events.
+
+    Only the global total T is fixed; pair occupations remain
+    conditionally multinomial from the fitted strength multipliers.
+    """
     edges = read_edges(input_path)
     nc = int(max(edges.source.max(), edges.target.max())) + 1  # type: ignore
     s_out = np.zeros(nc, dtype=np.float64)

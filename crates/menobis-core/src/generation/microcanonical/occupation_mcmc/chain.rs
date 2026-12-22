@@ -66,23 +66,81 @@ pub struct FixedStrengthChain<'a> {
     pub domain: PairDomain,
     pub config: McmcConfig,
     pub counters: McmcCounters,
+    /// Proposals attempted by every sweep, resolved once at construction
+    /// so each sweep applies the same power of the elementary kernel
+    /// (unbiased observation schedule).
+    resolved_proposals_per_sweep: usize,
 }
 
 impl<'a> FixedStrengthChain<'a> {
     /// Create a new chain from a pre-built state.
+    ///
+    /// Resolves the per-sweep proposal count once, before any sweep:
+    ///
+    /// - an explicit positive override is used unchanged;
+    /// - `None` resolves to `L = max(1, 2N, min(T, A))` where `N` is the
+    ///   node count, `T` the residual total strength (checked sum) and
+    ///   `A` the admissible-pair count of the residual domain. This is a
+    ///   conservative fixed upper bound on the former adaptive count
+    ///   `max(occupied_pairs, 2N, 1)`, independent of initial state and
+    ///   seed;
+    /// - an explicit zero override is rejected.
+    ///
+    /// The resolved count is frozen for the chain's lifetime: changing
+    /// the target (e.g., a new gamma) leaves it untouched.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FixedStrengthError::InvalidConfig`] for an unsupported
+    /// configuration (explicit zero override) or on checked-arithmetic
+    /// overflow in the resolution inputs.
     pub fn new(
         state: StrengthState,
         target: StrengthTarget<'a>,
         domain: PairDomain,
         config: McmcConfig,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, FixedStrengthError> {
+        config
+            .validate()
+            .map_err(FixedStrengthError::InvalidConfig)?;
+
+        let node_count = state.node_count;
+        let total_strength = state
+            .out_strengths
+            .iter()
+            .try_fold(0u128, |acc, &s| acc.checked_add(u128::from(s)))
+            .ok_or_else(|| {
+                FixedStrengthError::InvalidConfig(
+                    "residual total strength overflowed u128".to_string(),
+                )
+            })?;
+        let total_strength = usize::try_from(total_strength).map_err(|_| {
+            FixedStrengthError::InvalidConfig(
+                "residual total strength does not fit usize".to_string(),
+            )
+        })?;
+        let admissible_pairs = domain.admissible_pair_count();
+
+        let resolved_proposals_per_sweep = match config.proposals_per_sweep {
+            Some(override_count) => override_count,
+            None => {
+                let twice_nodes = node_count.checked_mul(2).ok_or_else(|| {
+                    FixedStrengthError::InvalidConfig(
+                        "twice the node count overflowed usize".to_string(),
+                    )
+                })?;
+                1.max(twice_nodes).max(total_strength.min(admissible_pairs))
+            }
+        };
+
+        Ok(Self {
             state,
             target,
             domain,
             config,
             counters: McmcCounters::new(),
-        }
+            resolved_proposals_per_sweep,
+        })
     }
 
     /// Replace the target (e.g., with a new gamma after fitting).
@@ -107,18 +165,21 @@ impl<'a> FixedStrengthChain<'a> {
 
     /// Perform one sweep.
     ///
-    /// One sweep consists of `proposals_per_sweep` proposals, where
-    /// `proposals_per_sweep = max(occupied_pairs, 2 * node_count, 1)`.
+    /// Every sweep attempts exactly `resolved_proposals_per_sweep`
+    /// proposals, counting invalid moves, holds and rejections alike —
+    /// never only accepted moves. The count is resolved once at chain
+    /// construction and is independent of the current state, the initial
+    /// state and the seed, so each sweep applies the same power of the
+    /// elementary kernel (unbiased observation schedule).
     pub fn sweep(&mut self, rng: &mut impl rand::Rng) {
-        let n = self.state.node_count;
-        let occupied = self.state.occupied_count();
-        let per_sweep = self
-            .config
-            .proposals_per_sweep
-            .unwrap_or_else(|| occupied.max(2 * n).max(1));
-        for _ in 0..per_sweep {
+        for _ in 0..self.resolved_proposals_per_sweep {
             self.step(rng);
         }
+    }
+
+    /// The resolved per-sweep proposal count (see [`Self::new`]).
+    pub fn proposals_per_sweep(&self) -> usize {
+        self.resolved_proposals_per_sweep
     }
 
     /// Run burn-in: perform `burn_in_sweeps` sweeps.
@@ -193,10 +254,17 @@ fn init_state(
 /// The residual domain excludes every fixed coordinate, so merged output
 /// coordinates are unique without downstream deduplication (§25).  Zero-
 /// occupation fixed pairs are dropped (they never appear in output).
-pub(crate) fn merge_fixed_pairs(
+/// A residual occupation on a fixed coordinate is a sampler/domain error
+/// and is rejected, never summed away or deduplicated.
+///
+/// # Errors
+///
+/// Returns [`FixedStrengthError::InvalidResidual`] when the residual
+/// network contains a coordinate that is also a fixed pair (collision).
+pub fn merge_fixed_pairs(
     residual: SampledNetwork,
     fixed_pairs: &[(u64, u64, OccNum)],
-) -> SampledNetwork {
+) -> Result<SampledNetwork, FixedStrengthError> {
     let mut all: Vec<(u64, u64, OccNum)> =
         Vec::with_capacity(residual.sources.len() + fixed_pairs.len());
     for &(s, t, o) in fixed_pairs {
@@ -212,11 +280,19 @@ pub(crate) fn merge_fixed_pairs(
         ));
     }
     all.sort_unstable();
-    SampledNetwork {
+    for window in all.windows(2) {
+        if window[0].0 == window[1].0 && window[0].1 == window[1].1 {
+            return Err(FixedStrengthError::InvalidResidual(format!(
+                "residual network collision on fixed pair ({}, {})",
+                window[0].0, window[0].1
+            )));
+        }
+    }
+    Ok(SampledNetwork {
         sources: all.iter().map(|&(s, _, _)| s).collect(),
         targets: all.iter().map(|&(_, t, _)| t).collect(),
         occ_nums: all.iter().map(|&(_, _, o)| o).collect(),
-    }
+    })
 }
 
 /// One-shot fixed-strength + fixed-occupied-pair-count sampling (§26).
@@ -359,7 +435,7 @@ pub fn sample_fixed_strength_edges_bench(
 
     // ---- Exact-E residual network + merge fixed pairs ----
     let residual_network = state.to_sampled_network();
-    let network = merge_fixed_pairs(residual_network, &fixed_pairs);
+    let network = merge_fixed_pairs(residual_network, &fixed_pairs)?;
 
     Ok((
         network,
@@ -465,7 +541,7 @@ pub fn sample_fixed_strength(
     let (_, _, _) = repair_state(&mut state, &problem, &mut rng)?;
 
     let target = StrengthTarget::new(family);
-    let mut chain = FixedStrengthChain::new(state, target, problem.domain, config);
+    let mut chain = FixedStrengthChain::new(state, target, problem.domain, config)?;
     chain.burn_in(&mut rng);
     let network = chain.sample(&mut rng);
 
@@ -496,7 +572,7 @@ pub fn sample_fixed_strength_with_cost<'a>(
     let (_, _, _) = repair_state(&mut state, &problem, &mut rng)?;
 
     let target = StrengthTarget::with_costs(family, costs);
-    let chain = FixedStrengthChain::new(state, target, problem.domain, config);
+    let chain = FixedStrengthChain::new(state, target, problem.domain, config)?;
 
     Ok(chain)
 }
@@ -531,7 +607,7 @@ pub fn sample_fixed_strength_bench(
     // Phase 3: MCMC burn-in + thinning.
     let target = StrengthTarget::new(family);
     let sweeps = config.sweeps_per_sample.max(1);
-    let mut chain = FixedStrengthChain::new(state, target, problem.domain, config);
+    let mut chain = FixedStrengthChain::new(state, target, problem.domain, config)?;
     let t0 = Instant::now();
     chain.burn_in(&mut rng);
     for _ in 0..sweeps {
@@ -598,7 +674,8 @@ pub fn sample_fixed_strength_with_cost_bench(
     // Phase 3: Cost chain preparation.
     let target = StrengthTarget::with_costs(family, costs);
     let sweeps = config.sweeps_per_sample.max(1);
-    let mut chain = FixedStrengthChain::new(state, target, problem.domain, config);
+    let mut chain = FixedStrengthChain::new(state, target, problem.domain, config)
+        .map_err(FixedStrengthCostError::FixedStrength)?;
 
     // Phase 4: Gamma fitting.
     let t0 = Instant::now();
@@ -815,7 +892,7 @@ mod tests {
             )
             .unwrap();
             let state = StrengthState::new(prob.domain.node_count(), table);
-            FixedStrengthChain::new(state, target, prob.domain, config)
+            FixedStrengthChain::new(state, target, prob.domain, config).unwrap()
         };
 
         assert!((chain.target.gamma() - 0.0).abs() < 1e-12);
@@ -1170,6 +1247,53 @@ pub fn sample_fixed_strength_degree_bench(
     config: McmcConfig,
     degree_config: DegreeTraceConfig,
 ) -> Result<(SampledNetwork, FixedStrengthDegreeBench), FixedStrengthError> {
+    run_fixed_sk_pipeline(
+        problem,
+        full_degree_out,
+        full_degree_in,
+        config,
+        degree_config,
+        true,
+    )
+}
+
+/// One-shot fixed-(s,k) sampling without diagnostics (§25).
+///
+/// The production path runs the same pipeline as the bench variant with
+/// return-change tracking disabled: zero full-state snapshots per trace.
+pub fn sample_fixed_strength_degree(
+    problem: FixedStrengthProblem,
+    full_degree_out: Vec<u32>,
+    full_degree_in: Vec<u32>,
+    config: McmcConfig,
+    degree_config: DegreeTraceConfig,
+) -> Result<SampledNetwork, FixedStrengthError> {
+    run_fixed_sk_pipeline(
+        problem,
+        full_degree_out,
+        full_degree_in,
+        config,
+        degree_config,
+        false,
+    )
+    .map(|(network, _)| network)
+}
+
+/// Common internal runner for the fixed-(s,k) pipeline (plan task 6.1).
+///
+/// `track_return_changes` selects between the diagnostic mode (undo-log
+/// scan of state/support changes on every trace return) and the simple
+/// production mode (no snapshots, no change bookkeeping). Unmeasured
+/// metrics never affect transition logic.
+#[allow(clippy::too_many_arguments)]
+fn run_fixed_sk_pipeline(
+    problem: FixedStrengthProblem,
+    full_degree_out: Vec<u32>,
+    full_degree_in: Vec<u32>,
+    config: McmcConfig,
+    degree_config: DegreeTraceConfig,
+    track_return_changes: bool,
+) -> Result<(SampledNetwork, FixedStrengthDegreeBench), FixedStrengthError> {
     let fixed_pairs = problem.fixed_pairs.clone();
     let family = problem.family;
     let full_strength_out = problem.strength_out.clone();
@@ -1241,6 +1365,7 @@ pub fn sample_fixed_strength_degree_bench(
             &mut running_raw,
             &mut trace_counters,
             config.proposals_per_sweep,
+            track_return_changes,
         );
     }
     for _ in 0..config.sweeps_per_sample.max(1) {
@@ -1258,6 +1383,7 @@ pub fn sample_fixed_strength_degree_bench(
             &mut running_raw,
             &mut trace_counters,
             config.proposals_per_sweep,
+            track_return_changes,
         );
     }
     let mcmc_time_s = t0.elapsed().as_secs_f64();
@@ -1265,7 +1391,7 @@ pub fn sample_fixed_strength_degree_bench(
 
     // ---- Final residual network + merge fixed pairs + full validation (§26) ----
     let residual_network = state.to_sampled_network();
-    let network = merge_fixed_pairs(residual_network, &fixed_pairs);
+    let network = merge_fixed_pairs(residual_network, &fixed_pairs)?;
     validate_fixed_sk_output(
         &network,
         n,
@@ -1294,24 +1420,6 @@ pub fn sample_fixed_strength_degree_bench(
             fixed_edge: f_e_counters,
         },
     ))
-}
-
-/// One-shot fixed-(s,k) sampling without diagnostics (§25).
-pub fn sample_fixed_strength_degree(
-    problem: FixedStrengthProblem,
-    full_degree_out: Vec<u32>,
-    full_degree_in: Vec<u32>,
-    config: McmcConfig,
-    degree_config: DegreeTraceConfig,
-) -> Result<SampledNetwork, FixedStrengthError> {
-    sample_fixed_strength_degree_bench(
-        problem,
-        full_degree_out,
-        full_degree_in,
-        config,
-        degree_config,
-    )
-    .map(|(network, _)| network)
 }
 
 // --------------------------------------------------------------------------
@@ -1462,6 +1570,7 @@ pub fn benchmark_fixed_sk_trace_from_exact_table(
             &mut record,
             &mut running_raw,
             &mut trace_counters,
+            true,
         );
         // Every top-level trace must end on the fiber (§6.10).  The
         // kernel restores the origin on timeout, so `running_raw == 0`

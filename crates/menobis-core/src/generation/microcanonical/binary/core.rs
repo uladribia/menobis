@@ -8,22 +8,28 @@
 //! 5. Pair occupations with support → build `SampledNetwork`.
 
 use super::super::super::output::SampledNetwork;
+use super::domain::SupportDomain;
 use super::errors::FixedKTError;
 use super::feasibility::DirectedDegreeSequence;
-use super::sampler::{sample_fixed_degree_support, FixedDegreeMcmcConfig};
-use crate::generation::microcanonical::conditional::fixed_total::sample_fixed_total;
+use super::sampler::{sample_fixed_degree_support_with_rng, FixedDegreeMcmcConfig};
+use crate::generation::microcanonical::conditional::fixed_total::allocate_fixed_total_with_rng;
 use crate::generation::microcanonical::mcmc::McmcConfig;
 use crate::model::family::OccupationFamily;
 use crate::OccNum;
+use rand::SeedableRng;
 
 /// Configuration for fixed-\((\mathbf k,T)\) sampling.
 #[derive(Clone, Debug, Default)]
 pub struct FixedKTConfig {
     pub mcmc: FixedDegreeMcmcConfig,
     pub self_loops: bool,
-    /// Optional admissible-pair list for masked support (fixed-pair residualization).
+    /// Optional admissible-pair list for masked support (allowlist).
     /// When `Some`, the support sampler restricts to these ordered pairs.
     pub admissible_pairs: Option<Vec<(u64, u64)>>,
+    /// Optional excluded coordinates (every frozen pair coordinate).
+    /// Composed with any allowlist; the support never uses an excluded
+    /// pair.
+    pub excluded_pairs: Option<Vec<(u64, u64)>>,
 }
 
 impl FixedKTConfig {
@@ -32,6 +38,15 @@ impl FixedKTConfig {
             mcmc,
             self_loops,
             admissible_pairs: None,
+            excluded_pairs: None,
+        }
+    }
+
+    /// The support domain implied by this configuration.
+    fn support_domain(&self) -> SupportDomain<'_> {
+        SupportDomain {
+            allowed: self.admissible_pairs.as_deref(),
+            excluded: self.excluded_pairs.as_deref(),
         }
     }
 }
@@ -98,24 +113,24 @@ pub fn sample_fixed_kt_core(
         seed: config.mcmc.seed,
     };
 
+    // One generator for the whole composite route (plan task 5.1): the
+    // support chain and the occupation allocation consume it in sequence.
+    let mut rng = rand::rngs::StdRng::seed_from_u64(config.mcmc.seed);
+
     // ---- Step 2: Sample directed support ----
-    let (state, _diag) = sample_fixed_degree_support(
+    let (state, _diag) = sample_fixed_degree_support_with_rng(
         &seq.out_degrees,
         &seq.in_degrees,
         config.self_loops,
         &config.mcmc,
-        config.admissible_pairs.as_deref(),
+        config.support_domain(),
+        &mut rng,
     )?;
 
-    // ---- Steps 3-4: Allocate occupations ----
-    let occupations = if e == 1 {
-        vec![total]
-    } else if total == e as OccNum {
-        vec![1; e]
-    } else {
-        sample_fixed_total(family, e, total, &gibbs_config)
-            .map_err(|e| FixedKTError::OccupationError(e.to_string()))?
-    };
+    // ---- Steps 3-4: Allocate occupations (shared dispatcher) ----
+    let (occupations, _method) =
+        allocate_fixed_total_with_rng(family, e, total, &gibbs_config, &mut rng)
+            .map_err(|err| FixedKTError::OccupationError(err.to_string()))?;
 
     // ---- Step 5: Build output ----
     let mut sources = Vec::with_capacity(e);
@@ -157,9 +172,13 @@ mod tests {
                 proposals_per_sweep: None,
                 seed: 42,
                 self_loops: false,
+                hold_branch_weight: 1,
+                cycle_branch_weight: 1,
+                switch_branch_weight: 18,
             },
             self_loops: false,
             admissible_pairs: None,
+            excluded_pairs: None,
         };
         let result = sample_fixed_kt_core(OccupationFamily::ME, &out, &inp, 8, &config).unwrap();
         assert_eq!(result.sources.len(), 4);
@@ -188,9 +207,13 @@ mod tests {
                 proposals_per_sweep: None,
                 seed: 42,
                 self_loops: false,
+                hold_branch_weight: 1,
+                cycle_branch_weight: 1,
+                switch_branch_weight: 18,
             },
             self_loops: false,
             admissible_pairs: None,
+            excluded_pairs: None,
         };
         let t = (n as OccNum - 1) * 3;
         let result = sample_fixed_kt_core(OccupationFamily::ME, &out, &inp, t, &config).unwrap();
@@ -214,9 +237,13 @@ mod tests {
                 proposals_per_sweep: None,
                 seed: 42,
                 self_loops: false,
+                hold_branch_weight: 1,
+                cycle_branch_weight: 1,
+                switch_branch_weight: 18,
             },
             self_loops: false,
             admissible_pairs: None,
+            excluded_pairs: None,
         };
         let result =
             sample_fixed_kt_core(OccupationFamily::B { layers: 4 }, &out, &inp, 6, &config)
@@ -236,9 +263,13 @@ mod tests {
                 proposals_per_sweep: None,
                 seed: 42,
                 self_loops: false,
+                hold_branch_weight: 1,
+                cycle_branch_weight: 1,
+                switch_branch_weight: 18,
             },
             self_loops: false,
             admissible_pairs: None,
+            excluded_pairs: None,
         };
         let result =
             sample_fixed_kt_core(OccupationFamily::W { layers: 2 }, &out, &inp, 10, &config)
@@ -267,9 +298,13 @@ mod tests {
                 proposals_per_sweep: None,
                 seed: 42,
                 self_loops: false,
+                hold_branch_weight: 1,
+                cycle_branch_weight: 1,
+                switch_branch_weight: 18,
             },
             self_loops: false,
             admissible_pairs: None,
+            excluded_pairs: None,
         };
         let a = sample_fixed_kt_core(OccupationFamily::ME, &out, &inp, 8, &config).unwrap();
         let b = sample_fixed_kt_core(OccupationFamily::ME, &out, &inp, 8, &config).unwrap();
@@ -293,9 +328,13 @@ mod tests {
                 proposals_per_sweep: None,
                 seed: 42,
                 self_loops: true,
+                hold_branch_weight: 1,
+                cycle_branch_weight: 1,
+                switch_branch_weight: 18,
             },
             self_loops: true,
             admissible_pairs: None,
+            excluded_pairs: None,
         };
         let result = sample_fixed_kt_core(OccupationFamily::ME, &out, &inp, 2, &config).unwrap();
         assert_eq!(result.sources.len(), 2);
@@ -323,9 +362,13 @@ mod tests {
                 proposals_per_sweep: None,
                 seed: 42,
                 self_loops: true,
+                hold_branch_weight: 1,
+                cycle_branch_weight: 1,
+                switch_branch_weight: 18,
             },
             self_loops: true,
             admissible_pairs: None,
+            excluded_pairs: None,
         };
         let result = sample_fixed_kt_core(OccupationFamily::ME, &out, &inp, 5, &config).unwrap();
         assert_eq!(result.sources.len(), 3);

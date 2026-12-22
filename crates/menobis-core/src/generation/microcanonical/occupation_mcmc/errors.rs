@@ -9,6 +9,9 @@ use crate::OccNum;
 pub enum FixedStrengthError {
     /// The residual problem is infeasible.
     InvalidResidual(String),
+    /// The MCMC configuration is unsupported (e.g., an explicit zero
+    /// `proposals_per_sweep` override).
+    InvalidConfig(String),
     /// The residual edge target violates a necessary feasibility bound
     /// (§14 of the fixed-sE plan).
     InvalidEdgeTarget(String),
@@ -60,6 +63,7 @@ impl fmt::Display for FixedStrengthError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidResidual(msg) => write!(f, "invalid residual problem: {msg}"),
+            Self::InvalidConfig(msg) => write!(f, "invalid MCMC configuration: {msg}"),
             Self::InvalidEdgeTarget(msg) => write!(f, "invalid edge target: {msg}"),
             Self::InvalidDegreeTarget(msg) => write!(f, "invalid degree target: {msg}"),
             Self::ExactSkExtrasFirstExhausted {
@@ -141,6 +145,11 @@ pub enum FixedStrengthCostError {
         fixed: f64,
         residual: f64,
     },
+    /// The gamma fit produced no finite cost estimate at all.
+    NoUsableEstimate {
+        /// Bisection iterations performed.
+        iterations: usize,
+    },
     /// Wraps a non-cost [`FixedStrengthError`].
     FixedStrength(FixedStrengthError),
 }
@@ -189,6 +198,12 @@ impl fmt::Display for FixedStrengthCostError {
                 residual,
             } => {
                 write!(f, "cost residual mismatch: total {total:.6e} != fixed {fixed:.6e} + residual {residual:.6e}")
+            }
+            Self::NoUsableEstimate { iterations } => {
+                write!(
+                    f,
+                    "gamma fit produced no finite cost estimate after {iterations} iterations"
+                )
             }
             Self::FixedStrength(e) => write!(f, "fixed-strength error: {e}"),
         }

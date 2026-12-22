@@ -11,15 +11,13 @@ Pass `known_source`, `known_target` and `known_occnum` together to
 microcanonical route. Use arrays of equal length with one entry per
 distinct ordered pair. Supply the original totals including the fixed cells.
 
-!!! warning "Route-specific limitations"
-    Avoid `DEGREE_EVENTS` with known pairs. The Python path subtracts their
-    contributions but currently omits the exclusions when calling Rust.
-    A forbidden pair can reappear and a fixed positive pair can be duplicated.
-
-    `STRENGTH` and `STRENGTH_COST` can include explicit zero rows in the
-    returned table. Remove those rows before counting occupied pairs.
-    `EDGES_EVENTS` with known pairs enumerates the remaining domain in
-    Python. Check the [memory cost](../performance/scaling.md) for large networks.
+!!! note "Route support (corrected 2026-12)"
+    Every frozen coordinate — positive or zero occupation — now leaves the
+    free domain in all microcanonical routes: residual collisions are
+    rejected rather than deduplicated, merged output is validated against
+    the original hard inputs, and the `(E,T)` residual is sampled with
+    sparse rank draws instead of a dense Python enumeration. Zero fixed
+    occupations are dropped from the returned table automatically.
 
 ## What is frozen?
 

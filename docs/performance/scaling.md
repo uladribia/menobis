@@ -16,11 +16,11 @@ number of [effective samples](mcmc-diagnostics.md#effective-sample-size).
 | Route or operation | Main cost in the current implementation |
 |---|---|
 | Grand-canonical sampling over all pairs | \(O(N^2)\) pair visits per draw. All-pairs fitting with \(I\) full passes takes \(O(IN^2)\). The ME strength fit with loops has an \(O(N)\) closed form. |
-| Canonical ME, strengths | \(O(N+RN)\) work for \(R\) rows with positive sampled totals. Each active row copies and scans the destination weights. |
-| Microcanonical \((E,T)\) | Without fixed pairs, support selection uses \(O(E)\) space and sorts the chosen indices. General allocation makes \(25E\) pair updates. |
-| Microcanonical \((E,T)\) with fixed pairs | Python enumerates \(O(N^2)\) candidates and materializes the free pairs before sampling. |
-| Microcanonical \((k,T)\) | Greedy initialization scans candidate destinations. Each support sweep proposes one switch per working edge, possibly in the complement. |
-| Microcanonical \(s\) | Sparse state uses \(O(N+E)\) space for a complete domain. The default [sweep length](mcmc-diagnostics.md#sweep-length) is \(\max(E,2N,1)\). |
+| Canonical ME, strengths | \(O(N+RN)\) work for \(R\) rows with positive sampled totals. Active rows scan the destination weights without per-row scratch allocations (2026-12). |
+| Microcanonical \((E,T)\) | Without fixed pairs, support selection uses \(O(E)\) space and sorts the chosen indices. General allocation makes `burn_in + thinning` sweeps of \(E\) pair updates each (public defaults 50/10; direct branches skip the chain). |
+| Microcanonical \((E,T)\) with fixed pairs | Rust normalizes once, samples the residual over the excluded domain with sparse rank draws and merges with collision rejection — no \(O(N^2)\) Python enumeration. |
+| Microcanonical \((k,T)\) | Greedy initialization scans candidate destinations. Each support sweep proposes one mixture draw (1/20 hold, 1/20 alternating cycle, 18/20 switch), resolved once per chain. |
+| Microcanonical \(s\) | Sparse state uses \(O(N+E)\) space for a complete domain. The [sweep length](mcmc-diagnostics.md#sweep-length) is \(\max(1,2N,\min(T,A))\), resolved once per chain. |
 | Microcanonical \(s\) and cost | Repeated sweeps to estimate mean cost at different multipliers, followed by final sampling. |
 | Microcanonical \((s,E)\) | Each sweep makes \(\max(E,2N,1)\) outer proposals by default. Each bridge allows up to 16 auxiliary steps. |
 | Microcanonical \((s,k)\) | A trace copies and sorts the occupied cells at the start and again on return. For \(E\ge 2N\) this adds up to \(O(E^2\log E)\) sorting work per sweep. |
