@@ -195,7 +195,10 @@ def derive_synthetic_constraints(network: SyntheticNetwork) -> SyntheticConstrai
     max_strength = float(
         max(strength_out.max(initial=0.0), strength_in.max(initial=0.0))
     )
-    binomial_layers = max(10, 4 * int(np.ceil(max_strength / pairs_per_node)))
+    binomial_layers = max(
+        10, 4 * int(np.ceil(max_strength / pairs_per_node)),
+        int(network.edges.occ_num.max(initial=0)),
+    )
     return SyntheticConstraints(
         strength_out=strength_out,
         strength_in=strength_in,
