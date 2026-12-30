@@ -148,3 +148,63 @@ def test_disconnected_residual_and_excess_capacity() -> None:
             **opts, layers=2, strength_out=np.full(3, 3.), strength_in=np.full(3, 3.),
             degree_out=np.ones(3), degree_in=np.ones(3),
         )
+
+
+@pytest.mark.parametrize("family", [ModelFamily.W, ModelFamily.B])
+def test_multilayer_filter_inherits_fit(family) -> None:
+    """With a single partner the unconditional expectation must be two."""
+    from menobis.data.frames import EdgeTable
+
+    opts = dict(family=family, constraint=Constraint.STRENGTH)
+    fit = fit_model(**opts, strength_out=np.full(2, 2.), strength_in=np.full(2, 2.),
+                    self_loops=False, layers=4)
+    edges = EdgeTable(np.array([0]), np.array([1]), np.array([2]))
+    result = filter_model(edges, **opts, fit=fit)
+    np.testing.assert_allclose(result.compatible.expected, [2.], atol=1e-7)
+    with pytest.raises(ValueError, match="self_loops"):
+        sample_model(**opts, fit=fit, self_loops=True)
+
+
+@pytest.mark.parametrize(
+    ("rate", "iters", "converged", "status"),
+    [
+        (0.5, 1, True, "moment_error"),
+        (1.0, 10_000, False, "budget"),
+        (0.5, 8, False, "numerical_failure"),
+    ],
+)
+def test_uncertified_chain_stops(monkeypatch, rate, iters, converged, status) -> None:
+    """A Poisson rate of one gives strength two with two allowed partners."""
+    from benchmarks import cli
+
+    fit = SimpleNamespace(
+        family="poisson", x=np.full(3, rate), y=np.ones(3),
+        iterations=iters, converged=converged,
+    )
+    s = np.full(3, 2.0)
+    monkeypatch.setattr(cli, "fit_model", lambda **kwargs: fit)
+    rows = cli._run_one_cell(
+        family="me", constraint="strength", regime="dense", kp_fraction=0.0,
+        network=None, constraints_data=SimpleNamespace(strength_out=s, strength_in=s),
+        self_loops=False, seed=5, filter_samples=1, alpha=0.05, track_memory=False,
+        fit_only=False, tolerance=1e-7,
+    )
+    assert [row.stage for row in rows] == ["fit", "verify"]
+    assert rows[0].status == status
+    assert rows[0].certified == (rate == 1.0)
+
+
+def test_no_free_weight() -> None:
+    """A fixed zero and two fixed counts leave no residual events."""
+    opts = dict(family=ModelFamily.W, constraint=Constraint.STRENGTH)
+    fit = fit_model(
+        **opts, layers=4, strength_out=np.array([2., 3.]),
+        strength_in=np.array([3., 2.]), known_source=np.array([0, 0, 1]),
+        known_target=np.array([0, 1, 0]), known_occnum=np.array([0, 2, 3]),
+    )
+    assert fit.converged
+    sample = sample_model(**opts, fit=fit, seed=7)
+    assert sorted(zip(sample.source, sample.target, sample.occ_num, strict=True)) == [
+        (0, 1, 2), (1, 0, 3),
+    ]
+    assert "_expanded" not in vars(fit)

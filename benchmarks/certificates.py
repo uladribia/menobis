@@ -60,7 +60,7 @@ def _rows(fit, name, net, loops, n):
                 v = fit.lam if name == "strength-edges" else fit.z[i] * fit.w
                 with np.errstate(divide="ignore"):
                     odds = np.log(v) + log_a + np.log(p)
-                    odds = np.where(cap > 0, np.log(v) + cap*np.log(q)
+                    odds = np.where(cap > 0, np.log(v) + cap*np.log(np.where(cap > 0, q, 1.))
                                     + np.where(cap == 1, np.log(m), 0.), odds)
                 positive = np.divide(mu, p, out=np.ones(n), where=p > 0)
                 p = np.where(live & (cap >= 0), np.exp(-np.logaddexp(0., -odds)), 0.)

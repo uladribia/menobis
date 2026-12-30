@@ -9,7 +9,7 @@ description: Benchmark CLI reference — all commands and flags.
 The `python -m benchmarks` CLI exercises the MENoBiS full pipeline
 (PA-geographic generation, fitting, sampling, filtering) across node sizes,
 families, regimes, and constraint types. All commands write JSON to a
-results file; use `--json` to print to stdout.
+results file. The `all` command also accepts `--json` for stdout.
 
 ## Commands
 
@@ -19,15 +19,31 @@ results file; use `--json` to print to stdout.
 uv run python -m benchmarks all --nodes 100,500,1000 --regime dense
 ```
 
-Reports: wall/CPU time, memory (tracemalloc + RSS), convergence, precision
-(constraint residuals), false-positive filtering rate.
+The six default constraints are `strength`, `strength-cost`, `strength-edges`,
+`strength-degree`, `degree-events`, and `edges-events`. Use `--known-pairs 0`
+for full fits. Positive fractions select observed edges to freeze on the four
+strength routes. The two event routes only run for fraction zero.
+`--w-layers 1,4` tests geometric and multilayer W. B uses at least the largest
+observed count in the generated witness. Each row records the layer count.
 
-Flags: `--nodes`, `--families`, `--constraints`, `--regime`, `--known-pairs`,
-`--self-loops`, `--no-memory`, `--seed`, `--output`.
+Each fit runs in a fresh process. RSS is its high-water mark through each
+stage, including input and interpreter. Python heap peaks are per stage.
+After fitting, an independent row-wise calculation checks every requested
+moment against an error tolerance of `1e-7 * max(1, abs(target))`. The fit
+row records `max_scaled_error`, `worst_moment`, `max_q` and absolute errors.
+Only converged and certified cases proceed to sampling, observed filtering,
+an absent scan with empty input, and optional upper-tail FPR estimation.
+The absent scan times a full candidate traversal.
 
-### `fit` — Fitting only (no sampling/filtering)
+### `fit` — Fitting and verification
 
-Same flags as `all`, stops after fit convergence.
+```bash
+uv run python -m benchmarks fit --nodes 1000 --regime sparse --known-pairs 0,0.05 --w-layers 1,4
+```
+
+Check the fit row for `ok` or `boundary`. Inspect `moment_error`, `budget`,
+`numerical_failure`, `infeasible` and `error` separately. A failed optimizer
+alone cannot establish infeasibility.
 
 ### `compare` — Compare fit precision across families
 

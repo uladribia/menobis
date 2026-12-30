@@ -169,8 +169,8 @@ def sample_model(
     Returns only the sampled occupied-pair table. Use
     :func:`sample_model_detailed` for the full result with metadata.
 
-    `self_loops` is only consulted by the direct (microcanonical) sampler;
-    grand-canonical and canonical sampling read it from the fitted model.
+    Fitted samplers inherit layers and loop policy. Explicit settings must
+    match the fit. Direct sampling defaults to one layer and allows loops.
     """
     return sample_model_detailed(
         ensemble=ensemble,
@@ -248,6 +248,10 @@ def sample_model_detailed(
     from menobis.models.types import SamplingDiagnostics, SamplingResult
 
     layers, self_loops = _settings(fit, family, constraint, layers, self_loops)
+    if ensemble == Ensemble.GRAND_CANONICAL and fit is not None and any(
+        item is not None for item in (known_source, known_target, known_occnum)
+    ):
+        raise ValueError("fixed pairs must be supplied during fitting")
     cap = capability(Verb.SAMPLE, ensemble, family, constraint)
     if cap is None or not cap.supported:
         msg = (
@@ -442,7 +446,7 @@ def _settings(
     m = getattr(fit, "layers", None) or 1
     if getattr(fit, "family", None) != _fit_variant(family, m):
         raise ValueError("family contradicts fit")
-    if family != ModelFamily.ME and layers is not None and layers != m:
+    if layers is not None and layers != m and family != ModelFamily.ME:
         raise ValueError("layers contradict fit")
     if loops is not None and loops != fit.self_loops:
         raise ValueError("self_loops contradicts fit")
@@ -1504,7 +1508,9 @@ def _filter_model(
             tail=cast(Tail, tail),
             correction=cast(Correction, correction),
         )
-    if family == ModelFamily.B and constraint == Constraint.STRENGTH:
+    if variant in ("binomial", "negative_binomial") and constraint not in (
+        Constraint.EDGES_EVENTS, Constraint.DEGREE_EVENTS,
+    ):
         kwargs["layers"] = layers
     dispatch: dict[tuple[Constraint, str], Callable[..., FilterResult]] = {
         (Constraint.STRENGTH, "poisson"): filtering._filter_strength_poisson,

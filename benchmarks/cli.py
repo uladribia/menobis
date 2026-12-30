@@ -13,9 +13,9 @@ from __future__ import annotations
 import json
 import multiprocessing
 import sys
-from concurrent.futures import ProcessPoolExecutor
 import time
 import tracemalloc
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Annotated, Any
@@ -133,10 +133,6 @@ def _get_rss_mb() -> float:
         peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         return peak / (1024**2 if sys.platform == "darwin" else 1024)
     except ImportError:
-        with Path("/proc/self/status").open() as f:
-            for line in f:
-                if line.startswith("VmHWM:"):
-                    return int(line.split()[1]) / 1024.0
         return 0.0
 
 
@@ -285,7 +281,7 @@ def _filter_case(family, constraint, sample, fit, network, c, alpha, absent=Fals
         "constraint": _CONSTRAINT_MAP[constraint],
         "fit": fit,
         "alpha": alpha,
-        "tail": "upper",
+        "tail": "lower" if absent else "upper",
         "detect_absent": absent,
     }
     if family == "b":
@@ -511,7 +507,7 @@ def _run_one_cell(
         for key, value in metrics.items():
             setattr(row, key, value)
         if not fit.converged:
-            row.status = "budget" if row.max_iterations_hit else "not_converged"
+            row.status = "budget" if row.max_iterations_hit else "numerical_failure"
         elif not row.certified:
             row.status = "moment_error"
         else:
@@ -521,6 +517,7 @@ def _run_one_cell(
                         or getattr(fit, "occupation", None) == 1.)
             row.status = "boundary" if boundary else "ok"
         rows[-1].certified = row.certified
+        rows[-1].status = row.status
         if fit_only or not (row.certified and row.converged):
             return rows
 
@@ -543,7 +540,12 @@ def _run_one_cell(
             rate = measure("filter-fpr", fpr)
             rows[-1].false_positive_rate = rate
     except Exception as exc:
-        status = "infeasible" if isinstance(exc, ValueError) and "infeasible" in str(exc) else "error"
+        status = "error"
+        if stage == "verify":
+            status = "numerical_failure"
+            rows[0].status = status
+        elif stage == "fit" and isinstance(exc, ValueError) and "infeasible" in str(exc):
+            status = "infeasible"
         rows.append(BenchmarkRow(stage=stage, **dims, status=status,
                                  message=f"{type(exc).__name__}: {exc}"))
     return rows
@@ -639,7 +641,7 @@ def fit_command(
         "benchmarks/results/fit-modern.json"
     ),
 ) -> None:
-    """Run only the fit stage."""
+    """Run fitting and independent moment verification."""
     rows = run_benchmark(
         nodes=tuple(_parse_ints(nodes)),
         families=tuple(_parse_tokens(families, FAMILIES, "family")),
@@ -1467,7 +1469,7 @@ def _save_and_display(
 def _print_summary(rows: list[BenchmarkRow]) -> None:
     """Print summary totals after streaming rows."""
     converged_count = sum(1 for r in rows if r.converged is True and r.certified is not False)
-    error_count = sum(1 for r in rows if r.status == "error")
+    error_count = sum(1 for r in rows if r.status not in ("ok", "boundary"))
     total_wall = sum(r.wall_seconds for r in rows)
     typer.echo(
         f"\nTotals: {len(rows)} rows | {converged_count} converged | {error_count} errors | wall={total_wall:.1f}s",
