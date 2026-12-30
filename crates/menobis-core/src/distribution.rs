@@ -156,6 +156,15 @@ impl OccupationFamily {
     /// and the positive-occ_num rate parameter.
     #[must_use]
     pub fn zip_distribution(self, occupation: f64, rate: f64) -> PairDistribution {
+        // At T=E every occupied pair has weight one. Express the law
+        // directly, including both tails at zero and at one.
+        if rate == 0. {
+            return PairDistribution::ZeroInflatedBinomial {
+                occupation,
+                xy: f64::INFINITY,
+                layers: 1,
+            };
+        }
         match self {
             Self::Poisson => PairDistribution::ZeroInflatedPoisson { occupation, rate },
             Self::Binomial(m) => PairDistribution::ZeroInflatedBinomial {
@@ -748,6 +757,9 @@ fn positive_binomial_sf_inclusive(occ_num: u64, p: f64, layers: u32) -> f64 {
 /// Sample from positive-edge Bin(M, p) by rejection.
 fn sample_positive_binomial(xy: f64, layers: u32, rng: &mut StdRng) -> u64 {
     let p = binomial_probability(xy);
+    if p == 1. {
+        return u64::from(layers);
+    }
     if p <= 0.0 {
         return 1;
     }

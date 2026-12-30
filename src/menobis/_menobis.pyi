@@ -1207,3 +1207,25 @@ def filter_boundary(
     tuple[list[float], list[float], list[float], list[float]],
     tuple[list[int], list[int], list[float], list[float], list[float]] | None,
 ]: ...
+
+class CompactModel:
+    def parameters(self) -> tuple[
+        list[float], list[float], list[float], list[float], float, float,
+        int, list[int], list[tuple[int, float]], bool, int,
+    ]: ...
+    def sample(self, seed: int) -> tuple[list[int], list[int], list[int]]: ...
+    def intensities(self, start: int, end: int) -> tuple[list[int], list[int], list[float]]: ...
+    def filter(
+        self, sources: list[int], targets: list[int], counts: list[int],
+        options: tuple[float, float, float, int | None] | None = None,
+    ) -> tuple[
+        tuple[list[float], list[float], list[float], list[float]],
+        tuple[list[int], list[int], list[float], list[float], list[float]] | None,
+    ]: ...
+
+def fit_compact(
+    name: str, layers: int, strengths: list[float], degrees: list[float],
+    known: list[tuple[int, int, int]], loops: bool, tolerance: float,
+    budget: int, edges: float | None = None, cost: float | None = None,
+    coords: tuple[list[float], list[float]] | None = None,
+) -> CompactModel: ...

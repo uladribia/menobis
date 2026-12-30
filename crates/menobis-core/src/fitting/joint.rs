@@ -38,6 +38,36 @@ impl Family {
         }
     }
 
+    // On a face s=k or s=Mk, the only possible positive count is r.
+    // The odds reduce to v*d(r)*q^r (u=v*q for the unit face).
+    // If the endpoints force different positive counts only zero remains.
+    fn restricted(self, q: f64, log_v: f64, left: u32, right: u32) -> Option<Cell> {
+        if left == 0 && right == 0 {
+            return self.cell(q, log_v);
+        }
+        if (left != 0 && right != 0 && left != right) || q == 0. {
+            return Some(Cell { log_z: 0., mean: 0., var: 0., p: 0. });
+        }
+        let count = f64::from(left.max(right));
+        let coefficient = match self {
+            Self::B(m) | Self::W(m) if count == 1. => f64::from(m),
+            _ => 1.,
+        };
+        let odds = log_v + coefficient.ln() + count * q.ln();
+        let tail = (-odds.abs()).exp();
+        let p = if odds > 0. { 1. / (1. + tail) } else { tail / (1. + tail) };
+        Some(Cell {
+            log_z: odds.max(0.) + tail.ln_1p(),
+            mean: count * p,
+            var: count * count * p * (1. - p),
+            p,
+        })
+    }
+
+    pub(super) fn probability(self, q: f64, v: f64, left: u32, right: u32) -> Option<f64> {
+        self.restricted(q, v.ln(), left, right).map(|cell| cell.p)
+    }
+
     // For the unmodified law compute log partition, mean and E[T²]/E[T].
     // Reweighting the positive counts leaves the last ratio unchanged.
     fn cell(self, q: f64, log_v: f64) -> Option<Cell> {
@@ -174,7 +204,7 @@ impl Joint<'_> {
 
     // Stream the same pair covariances for the diagonal and Hessian products.
     // Evaluate at actual rounded multipliers, including the final certificate.
-    fn evaluate(&self, theta: &[f64], iterations: usize) -> Option<State> {
+    fn evaluate(&self, theta: &[f64], iterations: usize, limits: &[u32]) -> Option<State> {
         let params: Vec<_> = theta
             .iter()
             .zip(&self.target)
@@ -201,7 +231,7 @@ impl Joint<'_> {
                 mean,
                 var,
                 log_z,
-            }) = self.family.cell(q, v.ln())
+            }) = self.family.restricted(q, v.ln(), limits.get(a).copied().unwrap_or(0), limits.get(b).copied().unwrap_or(0))
             else {
                 state.objective = f64::INFINITY;
                 return;
@@ -229,13 +259,13 @@ impl Joint<'_> {
         Some(state)
     }
 
-    fn product(&self, state: &State, dir: &[f64], out: &mut [f64]) {
+    fn product(&self, state: &State, dir: &[f64], out: &mut [f64], limits: &[u32]) {
         let x = &state.params;
 
         self.pairs(|a, b, c, d| {
             let q = x[a] * x[b];
             let v = x[c] * d.map_or(1., |k| x[k]);
-            let Cell { mean, var, p, .. } = self.family.cell(q, v.ln()).expect("validated pair");
+            let Cell { mean, var, p, .. } = self.family.restricted(q, v.ln(), limits.get(a).copied().unwrap_or(0), limits.get(b).copied().unwrap_or(0)).expect("validated pair");
             let cov = mean * (1. - p);
             let u = dir[a] + dir[b];
             let w = dir[c] + d.map_or(0., |k| dir[k]);
@@ -251,7 +281,7 @@ impl Joint<'_> {
     }
 
     // Relative ridge handles redundant row/column totals and disconnected masks.
-    fn direction(&self, state: &State) -> Vec<f64> {
+    fn direction(&self, state: &State, limits: &[u32]) -> Vec<f64> {
         let size = self.target.len();
         let mut step = vec![0.; size];
         let mut r: Vec<_> = state.grad.iter().map(|g| -g).collect();
@@ -265,7 +295,7 @@ impl Joint<'_> {
             for i in 0..size {
                 hp[i] = ridge[i] * p[i];
             }
-            self.product(state, &p, &mut hp);
+            self.product(state, &p, &mut hp, limits);
             let curvature = dot(&p, &hp);
             if curvature <= 0. || !curvature.is_finite() {
                 break;
@@ -297,14 +327,25 @@ impl Joint<'_> {
 
     pub fn refine(
         &self,
-        mut theta: Vec<f64>,
+        theta: Vec<f64>,
         tol: f64,
         used: usize,
         budget: usize,
     ) -> Option<State> {
-        let mut state = self.evaluate(&theta, used)?;
+        self.refine_on_face(theta, tol, used, budget, &[])
+    }
+
+    pub(super) fn refine_on_face(
+        &self,
+        mut theta: Vec<f64>,
+        tol: f64,
+        used: usize,
+        budget: usize,
+        limits: &[u32],
+    ) -> Option<State> {
+        let mut state = self.evaluate(&theta, used, limits)?;
         while state.error > tol && state.iterations < budget {
-            let step = self.direction(&state);
+            let step = self.direction(&state, limits);
             let slope = dot(&state.grad, &step);
             if slope >= 0. || !slope.is_finite() {
                 break;
@@ -317,7 +358,7 @@ impl Joint<'_> {
                 for i in 0..theta.len() {
                     trial[i] = theta[i] + scale * step[i];
                 }
-                if let Some(candidate) = self.evaluate(&trial, state.iterations + 1) {
+                if let Some(candidate) = self.evaluate(&trial, state.iterations + 1, limits) {
                     let delta = candidate.objective - state.objective;
                     if delta <= 1e-4 * scale * slope
                         || (delta <= slack && candidate.error < state.error)
@@ -356,13 +397,13 @@ mod tests {
                 let dir: Vec<_> = (0..dim).map(|k| (k as f64).cos()).collect();
                 let eval = |t: f64| {
                     let theta: Vec<_> = dir.iter().map(|d| -0.5 + t * d).collect();
-                    model.evaluate(&theta, 0).unwrap()
+                    model.evaluate(&theta, 0, &[]).unwrap()
                 };
                 let eps = 1e-5;
                 let (left, right) = (eval(-eps), eval(eps));
                 let mut hv = vec![0.; dim];
                 let state = eval(0.);
-                model.product(&state, &dir, &mut hv);
+                model.product(&state, &dir, &mut hv, &[]);
                 let slope = (right.objective - left.objective) / (2. * eps);
                 assert!((slope - dot(&state.grad, &dir)).abs() < 1e-7);
                 for (i, &value) in hv.iter().enumerate() {

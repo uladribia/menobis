@@ -5,7 +5,6 @@
 
 use super::joint::{Family, Joint};
 
-use super::me::fit_strength_cost_poisson_coordinates;
 use super::support::coord_distance;
 use super::types::{WFitStatus, WProblemMetrics};
 use super::w::w_mean;
@@ -72,7 +71,37 @@ pub fn fit_strength_cost_w_lbfgs(
     layers: u32,
     opts: &CostFitOptions,
 ) -> StrengthCostFitResult {
+    let mask = PairMask::from_self_loops(strength_out.len(), opts.self_loops);
+    fit_strength_cost_w_lbfgs_masked(
+        strength_out, strength_in, coord_x, coord_y, target_cost, layers,
+        &mask, opts.tolerance, opts.max_iterations,
+    )
+}
+
+/// Use the same free domain for the dual, coordinate fallback and final checks.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn fit_strength_cost_w_lbfgs_masked(
+    strength_out: &[f64],
+    strength_in: &[f64],
+    coord_x: &[f64],
+    coord_y: &[f64],
+    target_cost: f64,
+    layers: u32,
+    mask: &PairMask,
+    tolerance: f64,
+    max_iterations: usize,
+) -> StrengthCostFitResult {
+    let opts = CostFitOptions {
+        self_loops: mask.self_loops(),
+        tolerance,
+        max_iterations,
+    };
+    let opts = &opts;
     let n = strength_out.len();
+    let excluded = |i: usize, j: usize| {
+        mask.is_masked(i, j) || strength_out[i] == 0. || strength_in[j] == 0.
+    };
     let r_min = 1e-4_f64;
     let m = f64::from(layers);
     let n_active = if opts.self_loops { n } else { n - 1 };
@@ -96,7 +125,7 @@ pub fn fit_strength_cost_w_lbfgs(
         .iter()
         .map(|&s| {
             if s <= 0.0 {
-                return 10.0;
+                return 750.0;
             }
             let avg = s / n_active.max(1) as f64;
             let q = avg / (avg + m);
@@ -107,7 +136,7 @@ pub fn fit_strength_cost_w_lbfgs(
         .iter()
         .map(|&s| {
             if s <= 0.0 {
-                return 10.0;
+                return 750.0;
             }
             let avg = s / n_active.max(1) as f64;
             let q = avg / (avg + m);
@@ -124,6 +153,7 @@ pub fn fit_strength_cost_w_lbfgs(
                 layers,
                 opts,
                 &coord_mode,
+                Some(mask),
                 gamma,
                 ai,
                 bi,
@@ -151,7 +181,7 @@ pub fn fit_strength_cost_w_lbfgs(
                     let mut pred = 0.0;
                     let mut dpred = 0.0;
                     for i in 0..n {
-                        if !opts.self_loops && i == j {
+                        if excluded(i, j) {
                             continue;
                         }
                         let d = pair_dist(&coord_mode, i, j);
@@ -163,7 +193,7 @@ pub fn fit_strength_cost_w_lbfgs(
                         let step = -(pred - strength_in[j]) / dpred;
                         let new_b = b[j] + damping * step;
                         let min_c: f64 = (0..n)
-                            .filter(|&i| opts.self_loops || i != j)
+                            .filter(|&i| !excluded(i, j))
                             .map(|i| a[i] + gamma * pair_dist(&coord_mode, i, j))
                             .fold(f64::INFINITY, f64::min);
                         b[j] = new_b.max(r_min - min_c);
@@ -177,7 +207,7 @@ pub fn fit_strength_cost_w_lbfgs(
                     let mut pred = 0.0;
                     let mut dpred = 0.0;
                     for j in 0..n {
-                        if !opts.self_loops && i == j {
+                        if excluded(i, j) {
                             continue;
                         }
                         let d = pair_dist(&coord_mode, i, j);
@@ -189,7 +219,7 @@ pub fn fit_strength_cost_w_lbfgs(
                         let step = -(pred - strength_out[i]) / dpred;
                         let new_a = a[i] + damping * step;
                         let min_c: f64 = (0..n)
-                            .filter(|&j| opts.self_loops || i != j)
+                            .filter(|&j| !excluded(i, j))
                             .map(|j| b[j] + gamma * pair_dist(&coord_mode, i, j))
                             .fold(f64::INFINITY, f64::min);
                         a[i] = new_a.max(r_min - min_c);
@@ -200,7 +230,7 @@ pub fn fit_strength_cost_w_lbfgs(
                 for i in 0..n {
                     let mut p = 0.0;
                     for j in 0..n {
-                        if !opts.self_loops && i == j {
+                        if excluded(i, j) {
                             continue;
                         }
                         let d = pair_dist(&coord_mode, i, j);
@@ -212,7 +242,7 @@ pub fn fit_strength_cost_w_lbfgs(
                 for j in 0..n {
                     let mut p = 0.0;
                     for i in 0..n {
-                        if !opts.self_loops && i == j {
+                        if excluded(i, j) {
                             continue;
                         }
                         let d = pair_dist(&coord_mode, i, j);
@@ -252,7 +282,7 @@ pub fn fit_strength_cost_w_lbfgs(
         let mut cost = 0.0;
         for i in 0..n {
             for j in 0..n {
-                if !opts.self_loops && i == j {
+                if excluded(i, j) {
                     continue;
                 }
                 let d = pair_dist(&coord_mode, i, j);
@@ -269,13 +299,15 @@ pub fn fit_strength_cost_w_lbfgs(
         tolerance: opts.tolerance.max(1.0),
         max_iterations: 200,
     };
-    let me_fit = fit_strength_cost_poisson_coordinates(
+    let me_fit = super::partial::fit_masked_strength_cost_poisson_coordinates(
         strength_out,
         strength_in,
         coord_x,
         coord_y,
         target_cost,
-        &me_opts,
+        mask,
+        me_opts.tolerance,
+        me_opts.max_iterations,
     );
     let me_gamma = if me_fit.converged {
         me_fit.gamma.max(0.01)
@@ -284,7 +316,7 @@ pub fn fit_strength_cost_w_lbfgs(
     };
 
     // Solve at gamma=0 for baseline
-    let (a0, b0, _, iters0) = solve_at_gamma(0.0, &a_init, &b_init);
+    let (a0, b0, ok0, iters0) = solve_at_gamma(0.0, &a_init, &b_init);
     let cost_zero = expected_cost_fn(&a0, &b0, 0.0);
     let mut total_iters = iters0;
 
@@ -295,7 +327,7 @@ pub fn fit_strength_cost_w_lbfgs(
             x,
             y,
             gamma: 0.0,
-            converged: true,
+            converged: ok0,
             iterations: total_iters,
         };
     }
@@ -362,7 +394,7 @@ pub fn fit_strength_cost_w_lbfgs(
     for i in 0..n {
         let mut p = 0.0;
         for j in 0..n {
-            if !opts.self_loops && i == j {
+            if excluded(i, j) {
                 continue;
             }
             let d = pair_dist(&coord_mode, i, j);
@@ -374,7 +406,7 @@ pub fn fit_strength_cost_w_lbfgs(
     for j in 0..n {
         let mut p = 0.0;
         for i in 0..n {
-            if !opts.self_loops && i == j {
+            if excluded(i, j) {
                 continue;
             }
             let d = pair_dist(&coord_mode, i, j);
@@ -383,7 +415,7 @@ pub fn fit_strength_cost_w_lbfgs(
         }
         max_err = max_err.max((p - strength_in[j]).abs());
     }
-    let converged = max_err < opts.tolerance && best_cost_err < opts.tolerance.max(1.0);
+    let converged = max_err < opts.tolerance && best_cost_err <= opts.tolerance * target_cost.abs().max(1.);
 
     let x: Vec<f64> = best_a.iter().map(|&ai| (-ai).exp()).collect();
     let y: Vec<f64> = best_b.iter().map(|&bj| (-bj).exp()).collect();
@@ -394,40 +426,6 @@ pub fn fit_strength_cost_w_lbfgs(
         converged,
         iterations: total_iters,
     }
-}
-
-/// Mask-aware W strength-cost fitting (used by partial fitting).
-///
-/// The mask's self_loops policy is used for pair exclusion. Known-pair
-/// positions beyond the diagonal are handled by the excess computation
-/// in the partial fitting pipeline.
-#[must_use]
-#[allow(clippy::too_many_arguments)]
-pub fn fit_strength_cost_w_lbfgs_masked(
-    strength_out: &[f64],
-    strength_in: &[f64],
-    coord_x: &[f64],
-    coord_y: &[f64],
-    target_cost: f64,
-    layers: u32,
-    mask: &PairMask,
-    tolerance: f64,
-    max_iterations: usize,
-) -> StrengthCostFitResult {
-    let opts = CostFitOptions {
-        self_loops: mask.self_loops(),
-        tolerance,
-        max_iterations,
-    };
-    fit_strength_cost_w_lbfgs(
-        strength_out,
-        strength_in,
-        coord_x,
-        coord_y,
-        target_cost,
-        layers,
-        &opts,
-    )
 }
 
 #[inline]
@@ -447,6 +445,7 @@ fn solve_ab_lbfgs_fixed_gamma(
     layers: u32,
     opts: &CostFitOptions,
     cost_mode: &CostMode<'_>,
+    mask: Option<&PairMask>,
     gamma: f64,
     a_init: &[f64],
     b_init: &[f64],
@@ -468,6 +467,7 @@ fn solve_ab_lbfgs_fixed_gamma(
         layers,
         opts,
         cost_mode,
+        mask,
         gamma,
         r_min,
     ) {
@@ -507,6 +507,7 @@ fn solve_ab_lbfgs_fixed_gamma(
                 layers,
                 opts,
                 cost_mode,
+                mask,
                 gamma,
                 r_min,
             ) {
@@ -563,6 +564,7 @@ fn w_dual_objective_gradient(
     layers: u32,
     opts: &CostFitOptions,
     cost_mode: &CostMode<'_>,
+    mask: Option<&PairMask>,
     gamma: f64,
     r_min: f64,
 ) -> Option<f64> {
@@ -577,7 +579,10 @@ fn w_dual_objective_gradient(
     }
     for i in 0..n {
         for j in 0..n {
-            if !opts.self_loops && i == j {
+            if (!opts.self_loops && i == j)
+                || mask.is_some_and(|pairs| pairs.is_masked(i, j))
+                || strength_out[i] == 0. || strength_in[j] == 0.
+            {
                 continue;
             }
             let r = z[i] + z[n + j] + gamma * pair_dist(cost_mode, i, j);
@@ -718,6 +723,7 @@ fn fit_w_newton_inner(
             layers,
             opts,
             cost_mode,
+            None,
             gamma,
             &a,
             &b,

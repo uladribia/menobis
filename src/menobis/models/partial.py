@@ -12,7 +12,7 @@ from numpy.typing import NDArray
 
 import menobis._menobis as _menobis
 from menobis.analysis import directed_degrees, directed_strengths
-from menobis.data.frames import EdgeTable
+from menobis.data.frames import EdgeTable, ProbabilityTable
 from menobis.models.types import OptimizationDiagnostics, PartialFitResult
 
 
@@ -76,9 +76,11 @@ def _to_partial_result(
     """Wrap Rust output into PartialFitResult with convergence warning."""
     _warn_if_not_converged(name, converged, iterations)
     return PartialFitResult(
-        source=np.array(sources, dtype=np.uint64),
-        target=np.array(targets, dtype=np.uint64),
-        intensity=np.array(intensities, dtype=np.float64),
+        _table=ProbabilityTable(
+            source=np.array(sources, dtype=np.uint64),
+            target=np.array(targets, dtype=np.uint64),
+            probability=np.array(intensities, dtype=np.float64),
+        ),
         constraint=constraint,
         family=family,
         self_loops=self_loops,
@@ -372,9 +374,11 @@ def _partial_family_coordinate(
         iterations,
     )
     return PartialFitResult(
-        source=np.array(sources_list, dtype=np.uint64),
-        target=np.array(targets_list, dtype=np.uint64),
-        intensity=np.array(rates_list, dtype=np.float64),
+        _table=ProbabilityTable(
+            source=np.array(sources_list, dtype=np.uint64),
+            target=np.array(targets_list, dtype=np.uint64),
+            probability=np.array(rates_list, dtype=np.float64),
+        ),
         constraint="strength_cost",
         family=family,
         self_loops=self_loops,

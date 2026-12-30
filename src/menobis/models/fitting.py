@@ -139,6 +139,8 @@ def _validate_degree_events_constraints(
         raise ValueError(msg)
     e = float(degree_out.sum())
     t = float(total_events)
+    if e == 0 and t != 0:
+        raise ValueError("infeasible: zero degree requires zero events")
     if t < e:
         msg = "total_events must be >= sum(degree_out)"
         raise ValueError(msg)

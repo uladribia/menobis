@@ -214,6 +214,7 @@ fn _menobis(module: &Bound<'_, PyModule>) -> PyResult<()> {
     add_pyfunction!(module, fitting::fit_strength_cost_poisson_coordinates)?;
     add_pyfunction!(module, fitting::fit_strength_cost_binomial_coordinates)?;
     add_pyfunction!(module, fitting::fit_strength_cost_w_coordinates)?;
+    add_pyfunction!(module, boundary::fit_compact)?;
     add_pyfunction!(module, boundary::sample_boundary)?;
     add_pyfunction!(module, boundary::filter_boundary)?;
     add_pyfunction!(module, fitting::fit_degree_bernoulli)?;

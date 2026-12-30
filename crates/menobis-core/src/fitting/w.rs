@@ -756,12 +756,14 @@ fn solve_ztg_q(avg_weight: f64) -> f64 {
 /// Solve q from positive negative binomial(M) mean = Mq/((1-q)(1-(1-q)^M)) = avg_weight via bisection.
 fn solve_ztnb_q(avg_weight: f64, layers: u32) -> f64 {
     let m = f64::from(layers);
+    if avg_weight == 1. {
+        return 0.;
+    }
     let mut low = 1e-15_f64;
     let mut high = 1.0 - 1e-15_f64;
     for _ in 0..200 {
         let mid = 0.5 * (low + high);
-        let p0 = (1.0 - mid).powi(layers as i32);
-        let val = m * mid / ((1.0 - mid) * (1.0 - p0));
+        let val = m * mid / (1. - mid) / -(m * (-mid).ln_1p()).exp_m1();
         if val < avg_weight {
             low = mid;
         } else {

@@ -82,3 +82,69 @@ def test_scalar_budget() -> None:
         node_count=5, target_edges=5, total_events=16, max_iterations=1,
     )
     assert not fit.converged
+
+
+def test_mixed_binomial_faces() -> None:
+    """B(2) at q=v=1, with unit row/col 0 and double row/col 1."""
+    s = np.array([4/3, 2., 2 + 2/3])
+    k = np.array([4/3, 1., 2/3 + 1/2 + 3/4])
+    opts = dict(family=ModelFamily.B, constraint=Constraint.STRENGTH_DEGREE)
+    fit = fit_model(**opts, strength_out=s, strength_in=s, degree_out=k, degree_in=k, layers=2)
+    assert fit.converged
+    target = SimpleNamespace(strength_out=s, strength_in=s, degree_out=k, degree_in=k)
+    assert _compute_precision(fit, "strength-degree", target, None, self_loops=True)["certified"]
+    for seed in range(10):
+        sample = sample_model(**opts, fit=fit, seed=seed)
+        for a, b, t in zip(sample.source, sample.target, sample.occ_num, strict=True):
+            if 0 in (a, b):
+                assert t == 1
+            if 1 in (a, b):
+                assert t == 2
+
+
+@pytest.mark.parametrize("constraint", [
+    Constraint.STRENGTH, Constraint.STRENGTH_COST,
+    Constraint.STRENGTH_EDGES, Constraint.STRENGTH_DEGREE,
+])
+def test_multilayer_mask(constraint) -> None:
+    """Three fixed diagonal ones, unit free means and two free partners per row."""
+    from menobis.models import PartialFitResult
+
+    nodes = np.arange(3)
+    s = np.full(3, 3.)
+    k = np.full(3, 2.)
+    coords = np.zeros(3)
+    opts = dict(family=ModelFamily.W, constraint=constraint)
+    fit = fit_model(
+        **opts, layers=4, strength_out=s, strength_in=s, degree_out=k,
+        degree_in=k, target_edges=6, target_cost=0., coord_x=coords, coord_y=coords,
+        known_source=nodes, known_target=nodes, known_occnum=np.ones(3),
+    )
+    assert isinstance(fit, PartialFitResult)
+    assert fit.converged and fit.layers == 4 and fit.family == "negative_binomial"
+    assert "_expanded" not in vars(fit)
+    np.testing.assert_allclose(fit.intensity_block(1, 2).probability, np.ones(3), atol=1e-7)
+    assert "_expanded" not in vars(fit)
+    sample = sample_model(**opts, fit=fit)
+    np.testing.assert_equal(sample.occ_num[sample.source == sample.target], np.ones(3))
+    filter_model(sample, **opts, fit=fit)
+    with pytest.raises(ValueError, match="layers"):
+        sample_model(**opts, fit=fit, layers=1)
+    with pytest.raises(ValueError, match="family"):
+        filter_model(sample, family=ModelFamily.ME, constraint=constraint, fit=fit)
+
+
+def test_disconnected_residual_and_excess_capacity() -> None:
+    """The residual has two components with incompatible strengths."""
+    opts = dict(family=ModelFamily.B, constraint=Constraint.STRENGTH_DEGREE)
+    with pytest.raises(ValueError, match="component"):
+        fit_model(
+            **opts, layers=4, strength_out=np.array([2., 3.]), strength_in=np.array([3., 2.]),
+            degree_out=np.ones(2), degree_in=np.ones(2), known_source=np.array([0, 1]),
+            known_target=np.array([1, 0]), known_occnum=np.zeros(2),
+        )
+    with pytest.raises(ValueError, match="infeasible"):
+        fit_model(
+            **opts, layers=2, strength_out=np.full(3, 3.), strength_in=np.full(3, 3.),
+            degree_out=np.ones(3), degree_in=np.ones(3),
+        )

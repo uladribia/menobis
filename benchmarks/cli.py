@@ -714,7 +714,6 @@ def micro_command(
             "strength-degree, or strength-cost.",
         ),
     ] = "edges-events",
-    w_layers: Annotated[str, typer.Option("--w-layers")] = "1,4",
     known_pairs: Annotated[
         str, typer.Option("--known-pairs", help="Comma-separated fixed-pair fractions.")
     ] = "0.0,0.05",

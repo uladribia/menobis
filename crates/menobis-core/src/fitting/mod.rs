@@ -2,6 +2,7 @@
 
 pub mod b;
 pub mod b_lbfgs;
+pub mod compact;
 pub mod edges_events;
 mod joint;
 pub mod me;
