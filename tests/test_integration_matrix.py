@@ -19,7 +19,6 @@ from menobis.utilities.synthetic import (
 )
 
 _FAMILIES = [ModelFamily.ME, ModelFamily.B, ModelFamily.W]
-_LAYERS = {ModelFamily.ME: 1, ModelFamily.B: 12, ModelFamily.W: 1}
 _NODE_COUNT = 10
 
 
@@ -34,9 +33,7 @@ def integration_network():
 @pytest.mark.parametrize("family", _FAMILIES)
 def test_integration_matrix_strength(integration_network, family) -> None:
     net, c = integration_network
-    layers = _LAYERS[family]
-    if family is ModelFamily.B:
-        layers = max(layers, int(net.edges.occ_num.max()))
+    layers = c.binomial_layers if family is ModelFamily.B else 1
     fit = fit_model(
         family=family,
         constraint=Constraint.STRENGTH,
@@ -59,7 +56,7 @@ def test_integration_matrix_strength(integration_network, family) -> None:
 @pytest.mark.parametrize("family", _FAMILIES)
 def test_integration_matrix_strength_edges(integration_network, family) -> None:
     net, c = integration_network
-    layers = _LAYERS[family]
+    layers = c.binomial_layers if family is ModelFamily.B else 1
     fit = fit_model(
         family=family,
         constraint=Constraint.STRENGTH_EDGES,
@@ -83,7 +80,7 @@ def test_integration_matrix_strength_edges(integration_network, family) -> None:
 @pytest.mark.parametrize("family", _FAMILIES)
 def test_integration_matrix_strength_degree(integration_network, family) -> None:
     net, c = integration_network
-    layers = _LAYERS[family]
+    layers = c.binomial_layers if family is ModelFamily.B else 1
     fit = fit_model(
         family=family,
         constraint=Constraint.STRENGTH_DEGREE,
@@ -107,7 +104,7 @@ def test_integration_matrix_strength_degree(integration_network, family) -> None
 @pytest.mark.parametrize("family", _FAMILIES)
 def test_integration_matrix_strength_cost(integration_network, family) -> None:
     net, c = integration_network
-    layers = _LAYERS[family]
+    layers = c.binomial_layers if family is ModelFamily.B else 1
     fit = fit_model(
         family=family,
         constraint=Constraint.STRENGTH_COST,
