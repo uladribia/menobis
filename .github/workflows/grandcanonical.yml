@@ -1,0 +1,28 @@
+name: Grand-canonical checks
+on:
+  push:
+    branches: [fix/grandcanonical-certificates-boundaries]
+permissions:
+  contents: read
+concurrency:
+  group: gc-checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      RAYON_NUM_THREADS: "2"
+      UV_EXCLUDE_NEWER: "2026-12-20"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: uv sync --frozen --no-install-project --no-default-groups --group test --group dev
+      - run: uv run --no-sync maturin develop --release -m crates/menobis-python/Cargo.toml
+      - run: uv run --no-sync pytest -q -o addopts="" --tb=short
+      - run: cargo test --workspace --locked --quiet
