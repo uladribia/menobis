@@ -208,3 +208,47 @@ def test_no_free_weight() -> None:
         (0, 1, 2), (1, 0, 3),
     ]
     assert "_expanded" not in vars(fit)
+
+
+@pytest.mark.heavy
+@pytest.mark.parametrize("loops", [False, True])
+@pytest.mark.parametrize(
+    ("family", "m", "empty", "mean"),
+    [
+        ("poisson", 1, np.exp(-0.25), 0.25),
+        ("binomial", 8, 0.8**8, 1.6),
+        ("geometric", 1, 0.75, 1 / 3),
+        ("negative_binomial", 4, 0.75**4, 4 / 3),
+    ],
+)
+def test_homogeneous_certificates_at_1000(loops, family, m, empty, mean) -> None:
+    """Check all six certificates at q=1/4 using closed-form homogeneous laws."""
+    n = 1000
+    one = np.ones(n)
+    slots = n if loops else n - 1
+    net = SimpleNamespace(x=np.arange(n), y=np.zeros(n))
+    fit = SimpleNamespace(
+        family=family, layers=m, x=one / 2, y=one / 2, z=one / 2, w=one / 2,
+        lam=0.25, occupation=0.2, q=0.25, gamma=0.0,
+    )
+    for constraint in Constraint:
+        p = 1 - empty
+        mu = mean
+        if constraint in (Constraint.STRENGTH_EDGES, Constraint.STRENGTH_DEGREE):
+            # Weight the positive part of the law by 1/4 and renormalize.
+            factor = 1 / (4 * empty + p)
+            p *= factor
+            mu *= factor
+        elif constraint in (Constraint.EDGES_EVENTS, Constraint.DEGREE_EVENTS):
+            mu *= 0.2 / p
+            p = 0.2
+        # The sum of |i-j| over ordered pairs is n*(n*n-1)/3.
+        targets = SimpleNamespace(
+            strength_out=mu * one * slots, strength_in=mu * one * slots,
+            degree_out=p * one * slots, degree_in=p * one * slots,
+            total_events=mu * n * slots, total_edges=p * n * slots,
+            total_cost=mu * n * (n * n - 1) / 3,
+        )
+        name = constraint.value.replace("_", "-")
+        metrics = _compute_precision(fit, name, targets, net, self_loops=loops)
+        assert metrics["certified"], (name, metrics)

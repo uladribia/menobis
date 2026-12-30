@@ -350,7 +350,8 @@ def _format_row(row: BenchmarkRow) -> str:
         if parts:
             micro_str = " [" + " ".join(parts) + "]"
     return (
-        f"{row.stage:<12} {row.node_count:>5} {row.family:<3} {row.constraint:<16} "
+        f"{row.stage:<15} {row.node_count:>5} {row.family:<3} "
+        f"{row.layers or '-':>4} {row.constraint:<16} "
         f"{row.regime:<9} {kp_str:>4} {row.wall_seconds:>8.4f} {row.cpu_seconds:>8.4f} "
         f"{row.parallel_factor:>5.1f} {row.memory_python_peak_mb:>6.1f} "
         f"{row.memory_rss_peak_mb:>7.1f} {conv_str:>5} {iters_str:>6} "
@@ -361,7 +362,7 @@ def _format_row(row: BenchmarkRow) -> str:
 def _print_header() -> None:
     """Print the table header."""
     header = (
-        f"{'stage':<12} {'N':>5} {'fam':<3} {'constraint':<16} {'regime':<9} "
+        f"{'stage':<15} {'N':>5} {'fam':<3} {'M':>4} {'constraint':<16} {'regime':<9} "
         f"{'kp%':>4} {'wall(s)':>8} {'cpu(s)':>8} {'parX':>5} "
         f"{'py_MB':>6} {'rss_MB':>7} {'conv':>5} {'iters':>6} "
         f"{'max_s_err':>10} {'max_k_err':>10} {'edge_err':>10} {'cost_err':>10} {'status':<8}"
@@ -1469,7 +1470,10 @@ def _save_and_display(
 def _print_summary(rows: list[BenchmarkRow]) -> None:
     """Print summary totals after streaming rows."""
     converged_count = sum(1 for r in rows if r.converged is True and r.certified is not False)
-    error_count = sum(1 for r in rows if r.status not in ("ok", "boundary"))
+    # The fit row carries verification failures too.
+    error_count = sum(
+        1 for r in rows if r.stage != "verify" and r.status not in ("ok", "boundary")
+    )
     total_wall = sum(r.wall_seconds for r in rows)
     typer.echo(
         f"\nTotals: {len(rows)} rows | {converged_count} converged | {error_count} errors | wall={total_wall:.1f}s",
