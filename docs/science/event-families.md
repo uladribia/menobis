@@ -24,6 +24,14 @@ events to cells produces \(T!/\prod_{ij}t_{ij}!\) arrangements. At fixed
 | B | Aggregated binary layers | \(\binom Mt\) | \(0\le t\le M\) | aggregate of \(M\) binary layers/trials |
 | W | Weighted | \(\binom{M+t-1}{t}\) | \(t\ge 0\) | indistinguishable events |
 
+The weights \(d_F(t)\) apply to all three ensembles. The pair laws below
+are for **grand-canonical strengths**, with or without a cost term, on
+free pairs. Constraining the number of occupied pairs or the degrees
+[changes the probability of zero](constraints.md#the-zero-inflated-support-layer).
+[Conditioning on a fixed total](ensembles.md#canonical) also changes the
+marginals. For instance, a Poisson count becomes binomial when we fix the
+sum of independent Poisson counts.
+
 ## ME: distinguishable events
 
 \[
@@ -39,8 +47,8 @@ P_{\mathrm{ME}}(t_{ij}=t)=e^{-q_{ij}}\frac{q_{ij}^{t}}{t!}.
 \]
 
 Interpretation: occupation counts distinguishable events (for instance,
-individual trips in an origin–destination table). The Poisson pair law is
-the maximum-entropy law given an expected occupation \(q_{ij}\).
+individual trips in an origin–destination table). Maximizing entropy relative
+to \(d_{\mathrm{ME}}(t)=1/t!\) at fixed mean gives the Poisson law.
 
 ## B: aggregated binary layers
 
@@ -81,9 +89,8 @@ multi-occupancy of a shared resource). The pair law is negative binomial;
 the special case \(M=1\) is the **geometric** distribution.
 
 !!! warning "Parameter domain"
-    The W family requires \(q_{ij}\in(0,1)\). Solvers keep every fitted pair
-    parameter inside this domain; infeasible or degenerate inputs surface as
-    solver status messages rather than silently out-of-domain parameters.
+    For an unrestricted W pair the series diverges at \(q_{ij}=1\).
+    The limit \(q_{ij}=0\) gives a deterministically empty pair.
 
 ## The B \(M=1\) invariant
 
@@ -120,7 +127,7 @@ to constants or global parameters.
 | Question | ME | B | W |
 |---|---|---|---|
 | Occupation bound | unbounded | \(\le M\) | unbounded |
-| Fitted pair param range | \(q>0\) | \(q>0\) | \(0<q<1\) |
+| Interior GC range | \(q>0\) | \(q>0\) | \(0<q<1\) |
 | \(M\) layer parameter | not used | required | used |
 | \(M=1\) special case | — | Bernoulli | geometric |
 | Interpretation | distinguishable events | M binary layers | indistinguishable events |

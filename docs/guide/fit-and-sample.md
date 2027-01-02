@@ -45,10 +45,9 @@ sample = sample_model(
   `q`; `occupation`) — rarely needed by users.
 
 Check `fit.converged` before sampling. The caller must handle failed fits.
-For [Newton fits](../decisions/joint-grandcanonical.md), inspect
-`fit.diagnostics.newton`. Each stage records its termination, residual,
-curvature, domain margin and work. An analytical fit can have no stages.
-A budget or line-search failure does not establish infeasibility.
+See [Grand-canonical fitting](grandcanonical.md) for a worked check of
+both sets of margins and the interpretation of the Newton diagnostics.
+Exhausting the iteration budget does not establish infeasibility.
 
 Constraints must be feasible for the chosen model. Derive them from a valid
 witness network when possible (see [Getting started](../getting-started.md));

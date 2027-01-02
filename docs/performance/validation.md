@@ -6,13 +6,37 @@ description: How MENoBiS validates samplers and fits — mathematical, constrain
 
 ## TL;DR
 
-Check three claims independently. Does every draw meet its hard
-constraints? Does the transition used to record observations preserve
-the target law? Can a run explore that law well enough to estimate the
-statistic of interest?
+For a hard constraint check each realization. For a constraint imposed
+in expectation check the fitted mean, then estimate the same quantity
+from the samples. These are two different tests.
+
+## Constraint validation
+
+| Ensemble | Check on the fit | Check on the sample |
+|---|---|---|
+| Grand canonical | Reconstruct the constrained moments from the pair laws. | Compare sample means with fitted moments, allowing for sampling error. |
+| Canonical ME | Rescale fitted strengths by \(T^\star/\Lambda\) as in the [multinomial law](../science/ensembles.md#canonical). | Check \(T^\star\) in each draw and the rescaled strengths on average. |
+| Microcanonical | Check feasibility on the free pairs. | Check every hard constraint in each draw. For [hybrid cost](../guide/spatial-costs.md#microcanonical-hybrid-semantics), check strengths exactly and report uncertainty on the mean cost. |
+
+In every case respect the diagonal policy and check any frozen entries
+individually. Add their contributions back when comparing with the original
+targets.
+
+Take the first node in the [three-node example](../guide/grandcanonical.md#check-the-fit).
+Its expected out-strength is 4. With \(R\) independent draws the standard
+error of the sample mean is \(\sqrt{4/R}\). At \(R=100\), a sample mean
+of 4.2 is one standard error from the target. An **analytical** mean of
+4.2 would give a relative error of 5% and fail the fit.
+
+The [1,000-node benchmark](grandcanonical-n1000.md) checks reconstructed
+moments independently at \(10^{-7}\). This threshold applies to the
+benchmark. The [solver tolerances](../guide/grandcanonical.md#check-the-fit)
+apply during fitting.
 
 ## Mathematical validation
 
+For a Markov chain we also need to know whether the transition preserves
+the target law and whether the chain explores the feasible set.
 On small instances, enumerate the feasible tables and normalize their
 [family weights](../science/ensembles.md#microcanonical). Compare the
 transition matrix with that reference distribution.
@@ -30,15 +54,6 @@ See the [four-node sweep example](mcmc-diagnostics.md#sweep-length) and
 [connectivity counterexamples](mcmc-diagnostics.md#reachability-and-periodicity).
 An [exact conditioning identity](../science/ensemble-equivalence.md)
 specifies the target even when an implementation has sampling limitations.
-
-## Constraint validation
-
-- Check the total of every canonical sample. Compare mean margins with the
-  [rescaled expectations](../science/ensembles.md#canonical).
-- Check every hard microcanonical constraint in every draw. For the hybrid
-  route compare mean cost with the target and report its uncertainty.
-- Check grand-canonical expectations against the input constraints within
-  the documented tolerances.
 
 ## Scalability validation
 

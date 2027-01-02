@@ -99,9 +99,13 @@ capability registry.
 
 ## The zero-inflated support layer
 
-Constraints that involve \(E\) or the degree sequences condition on whether
-a pair is occupied; they use a **zero-inflated** pair law. Define the
-positive-support partition factor
+In the grand-canonical ensemble, a constraint on \(E\) or \(k\) assigns
+an extra factor to every occupied pair, whether it carries one event or
+a thousand. In the microcanonical ensemble we restrict the sum to tables
+with the prescribed \(E\) or \(k\). The following pair probabilities
+apply to the grand-canonical case.
+
+Define the positive-support partition factor
 
 \[
 G_F(q)=\sum_{t\ge 1}d_F(t)q^t,
@@ -137,10 +141,12 @@ P(t_{ij}>0)=\frac{\ell_{ij}G_F(q_{ij})}{1+\ell_{ij}G_F(q_{ij})},
 Equivalently, the conditional mean on the positive support is
 
 \[
-\mathbb E[t_{ij}\mid t_{ij}>0]=\frac{q_{ij}G_F'(q_{ij})}{G_F(q_{ij})},
+\mathbb E[t_{ij}\mid t_{ij}>0]=\frac{q_{ij}G_F'(q_{ij})}{G_F(q_{ij})}.
 \]
 
-which does **not** depend on the support fugacity \(\ell_{ij}\).
+At fixed \(q_{ij}\) the factor \(\ell_{ij}\) cancels. In a joint fit
+with strengths, adding a degree constraint can still change \(q_{ij}\)
+and hence the mean count on occupied pairs.
 
 The support-aware constraints (`STRENGTH_EDGES`, `STRENGTH_DEGREE`,
 `DEGREE_EVENTS`, `EDGES_EVENTS`) use this layer; `STRENGTH` and
