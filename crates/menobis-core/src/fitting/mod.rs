@@ -1,19 +1,18 @@
 //! Lagrange multiplier fitting for MENoBiS null models.
 
 pub mod b;
-pub mod b_lbfgs;
 pub mod compact;
 pub mod edges_events;
 mod joint;
 pub mod joint_profile;
+mod margins;
 pub mod me;
-pub mod me_lbfgs;
 pub mod partial;
 pub mod strength_cost;
 pub(crate) mod support;
 pub mod types;
 pub mod w;
-pub mod w_lbfgs;
+pub mod w_newton;
 
 #[cfg(test)]
 use b::binary_probability;
@@ -22,15 +21,12 @@ pub use b::{
     balance_sparse_masked_strength_binomial, balance_strength_binomial,
     fit_strength_degree_binomial, fit_strength_edges_binomial,
 };
-pub use b_lbfgs::{fit_strength_degree_binomial_lbfgs, fit_strength_edges_binomial_lbfgs};
 pub use edges_events::{fit_edges_events, EdgesEventsFitError, EdgesEventsFitResult};
 pub use me::{
     balance_sparse_masked_strength_degree_poisson, balance_sparse_masked_strength_poisson,
     balance_strength_degree_poisson, balance_strength_edges_poisson, balance_strength_poisson,
-    balance_weighted_factors, fit_strength_cost_poisson_coordinates, fit_strength_poisson,
-    CostFitOptions,
+    fit_strength_cost_poisson_coordinates, fit_strength_poisson, CostFitOptions,
 };
-pub use me_lbfgs::{fit_strength_degree_poisson_lbfgs, fit_strength_edges_poisson_lbfgs};
 pub use partial::{
     fit_partial_degree, fit_partial_strength, fit_partial_strength_binomial,
     fit_partial_strength_cost_binomial_coordinates, fit_partial_strength_cost_coordinates,
@@ -55,9 +51,9 @@ pub use w::{
     independent_strength_residuals, strength_cost_residuals, strength_edges_residuals,
     DegreeEventsFitResult,
 };
-pub use w_lbfgs::{
-    fit_strength_cost_w_lbfgs, fit_strength_cost_w_lbfgs_masked, fit_strength_degree_w_newton,
-    fit_strength_degree_w_newton_masked, fit_strength_edges_w_lbfgs,
+pub use w_newton::{
+    fit_strength_cost_w_newton, fit_strength_cost_w_newton_masked, fit_strength_degree_w_newton,
+    fit_strength_degree_w_newton_masked, fit_strength_edges_w_newton,
 };
 
 #[cfg(test)]

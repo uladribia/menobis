@@ -153,66 +153,6 @@ def _validate_degree_events_constraints(
         raise ValueError(msg)
 
 
-def _solve_zero_truncated_poisson_rate(positive_mean: float) -> float:
-    """Solve q/(1-exp(-q)) = positive_mean for ME degree-events.
-
-    This is the thesis positive-support Poisson conditional mean equation used
-    by zero-inflated degree-events models.
-    """
-    if positive_mean < 1.0:
-        msg = "positive mean must be at least one"
-        raise ValueError(msg)
-    if positive_mean == 1.0:
-        return 0.0
-    lo = 0.0
-    hi = max(1.0, positive_mean)
-    while hi / (-np.expm1(-hi)) < positive_mean:
-        hi *= 2.0
-    for _ in range(100):
-        mid = 0.5 * (lo + hi)
-        value = mid / (-np.expm1(-mid))
-        if value < positive_mean:
-            lo = mid
-        else:
-            hi = mid
-    return 0.5 * (lo + hi)
-
-
-def _positive_binomial_mean(q: float, layers: int) -> float:
-    """Return M q(1+q)^(M-1)/((1+q)^M-1)."""
-    if q == 0.0:
-        return 1.0
-    return float(layers * (q / (1.0 + q)) / -np.expm1(-layers * np.log1p(q)))
-
-
-def _solve_positive_binomial_rate(positive_mean: float, layers: int) -> float:
-    """Solve the B degree-events positive-support binomial equation."""
-    if layers < 1:
-        msg = "binomial layers must be positive"
-        raise ValueError(msg)
-    if positive_mean < 1.0:
-        msg = "positive mean must be at least one"
-        raise ValueError(msg)
-    if positive_mean > float(layers):
-        msg = "positive mean cannot exceed binomial layers"
-        raise ValueError(msg)
-    if positive_mean == 1.0:
-        return 0.0
-    if positive_mean == float(layers):
-        return np.inf
-    lo = 0.0
-    hi = 1.0
-    while _positive_binomial_mean(hi, layers) < positive_mean:
-        hi *= 2.0
-    for _ in range(100):
-        mid = 0.5 * (lo + hi)
-        if _positive_binomial_mean(mid, layers) < positive_mean:
-            lo = mid
-        else:
-            hi = mid
-    return 0.5 * (lo + hi)
-
-
 def _validate_strength_degree_constraints(
     strength_out: NDArray[np.floating],
     strength_in: NDArray[np.floating],
@@ -1458,7 +1398,9 @@ def _fit_degree_events_poisson(
         k_out.tolist(), k_in.tolist(), self_loops, tolerance, max_iterations
     )
     positive_mean = t / e if e > 0 else 1.0
-    q = _solve_zero_truncated_poisson_rate(positive_mean)
+    q, ok, steps = _menobis.positive_rate("poisson", positive_mean, 1, max_iterations)
+    converged = converged and ok
+    iters = max(iters, steps)
     _log_fit_result(
         "fit_degree_events_poisson", converged, iters, time.perf_counter() - t0, verbose
     )
@@ -1507,7 +1449,13 @@ def _fit_degree_events_binomial(
         k_out.tolist(), k_in.tolist(), self_loops, tolerance, max_iterations
     )
     positive_mean = t / e if e > 0 else 1.0
-    q = _solve_positive_binomial_rate(positive_mean, layers)
+    if positive_mean > layers:
+        raise ValueError("positive mean cannot exceed binomial layers")
+    q, ok, steps = _menobis.positive_rate(
+        "binomial", positive_mean, layers, max_iterations
+    )
+    converged = converged and ok
+    iters = max(iters, steps)
     _log_fit_result(
         "fit_degree_events_binomial",
         converged,
@@ -1549,15 +1497,15 @@ def _fit_degree_events_geometric(
 
     Decomposes into:
     1. Solve q from positive geometric mean = T/E (analytic: q = 1 - E/T).
-    2. Fit occupation via standard Bernoulli degree IPF (in Rust).
+    2. Fit occupation via standard Bernoulli degree Newton-CG (in Rust).
 
     Args:
         degree_out: Outgoing degree per node.
         degree_in: Incoming degree per node.
         total_events: Total events T.
         self_loops: Whether self-loops are allowed.
-        tolerance: Convergence tolerance for IPF.
-        max_iterations: Maximum IPF iterations.
+        tolerance: Convergence tolerance for Newton-CG.
+        max_iterations: Maximum Newton-CG iterations.
         verbose: Logging level.
 
     Returns:
@@ -1621,8 +1569,8 @@ def _fit_degree_events_negative_binomial(
     """Fit the W degree-events negative binomial(M) model.
 
     Decomposes into:
-    1. Solve q from positive negative binomial(M) mean = T/E via bisection (in Rust).
-    2. Fit occupation via standard Bernoulli degree IPF (in Rust).
+    1. Solve q from positive negative binomial(M) mean = T/E via Newton (in Rust).
+    2. Fit occupation via standard Bernoulli degree Newton-CG (in Rust).
 
     Args:
         degree_out: Outgoing degree per node.
@@ -1630,8 +1578,8 @@ def _fit_degree_events_negative_binomial(
         total_events: Total events T.
         layers: Number of negative binomial layers M.
         self_loops: Whether self-loops are allowed.
-        tolerance: Convergence tolerance for IPF.
-        max_iterations: Maximum IPF iterations.
+        tolerance: Convergence tolerance for Newton-CG.
+        max_iterations: Maximum Newton-CG iterations.
         verbose: Logging level.
 
     Returns:
@@ -1709,7 +1657,7 @@ def _fit_edges_events(
         node_count: Number of nodes N.
         layers: Layer count M for B/W families.
         self_loops: Whether self-loop pairs are candidate pairs.
-        max_iterations: Bisection iteration cap.
+        max_iterations: Newton iteration cap.
 
     Returns:
         EdgesEventsFit with q, lam, occupation, positive_mean.

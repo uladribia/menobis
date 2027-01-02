@@ -155,43 +155,6 @@ fn peel(target: &mut [f64], mask: &PairMask, m: f64, order: &mut [(usize, f64)])
     true
 }
 
-// One safeguarded Newton update in log odds. The coordinate derivative
-// of sum M*p_ij is sum M*p_ij*(1-p_ij). Maintain a bracket for steep steps.
-fn update(value: f64, goal: f64, partners: &[f64], allowed: impl Fn(usize) -> bool) -> f64 {
-    let mut log = value.ln();
-    let (mut lo, mut hi) = (-700., 700.);
-    for _ in 0..8 {
-        let v = log.exp();
-        let (mut mean, mut slope) = (0., 0.);
-        for (j, &w) in partners.iter().enumerate() {
-            if w == 0. || !allowed(j) {
-                continue;
-            }
-            let p = binary_probability(v, w);
-            mean += p;
-            slope += p * (1. - p);
-        }
-        let err = goal - mean;
-        if err.abs() <= 1e-14 * goal {
-            break;
-        }
-        if err > 0. {
-            lo = log;
-        } else {
-            hi = log;
-        }
-        let next = log + (err / slope).clamp(-4., 4.);
-        log = if next > lo && next < hi {
-            next
-        } else {
-            (lo + hi) * 0.5
-        };
-    }
-    log.exp()
-}
-
-/// Fit E[T_ij] = M*x_i*y_j/(1+x_i*y_j) on admissible cells.
-/// The solver status always tests the original targets, including fixed pairs.
 #[must_use]
 pub fn balance_sparse_masked_strength_binomial(
     strength_out: &[f64],
@@ -221,49 +184,22 @@ pub fn balance_sparse_masked_strength_binomial(
     }
     fit.feasible = true;
     let (rows, cols) = target.split_at(n);
-    let free_rows: Vec<_> = (0..n).filter(|&i| rows[i] > 0.).collect();
-    let free_cols: Vec<_> = (0..n).filter(|&j| cols[j] > 0.).collect();
-    for &i in &free_rows {
-        fit.x[i] = 1.;
-    }
-    for &j in &free_cols {
-        fit.y[j] = 1.;
-    }
     if fit.boundary.iter().all(|k| k.0 == 0) {
         fit.boundary.clear();
     }
-    let mut sums = vec![0.; 2 * n];
-    loop {
-        sums.fill(0.);
-        for i in 0..n {
-            for j in 0..n {
-                if mask.is_masked(i, j) {
-                    continue;
-                }
-                let mu = m * fit.probability(i, j);
-                sums[i] += mu;
-                sums[n + j] += mu;
-            }
-        }
-        fit.converged = sums
-            .iter()
-            .zip(strength_out.iter().chain(strength_in))
-            .all(|(s, t)| (s - t).abs() <= tolerance);
-        if fit.converged
-            || fit.iterations >= max_iterations
-            || free_rows.is_empty()
-            || free_cols.is_empty()
-        {
-            break;
-        }
-        for &j in &free_cols {
-            fit.y[j] = update(fit.y[j], cols[j] / m, &fit.x, |i| !mask.is_masked(i, j));
-        }
-        for &i in &free_rows {
-            fit.x[i] = update(fit.x[i], rows[i] / m, &fit.y, |j| !mask.is_masked(i, j));
-        }
-        fit.iterations += 1;
-    }
+    let solved = super::margins::fit(
+        Family::B(layers),
+        rows,
+        cols,
+        mask,
+        None,
+        tolerance,
+        max_iterations,
+    );
+    fit.x = solved.x;
+    fit.y = solved.y;
+    fit.converged = solved.converged;
+    fit.iterations = solved.iterations;
     fit
 }
 

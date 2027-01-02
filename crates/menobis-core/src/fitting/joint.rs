@@ -3,20 +3,12 @@
 //! With Z = 1 + v (A(q) - 1), derivatives of log Z in log q and log v
 //! give E[T] and P(T > 0). The mixed derivative is E[T] (1 - P(T > 0)).
 //! Scatter the resulting covariance blocks to apply the dual Hessian.
-mod pcg;
+mod gauge;
+pub(super) mod newton;
+pub(super) mod pcg;
 use super::joint_profile::{self, Counters, Mode};
 use super::{StrengthDegreeFitResult, StrengthEdgesFitResult};
 use crate::constraints::mask::PairMask;
-
-/// Warm-start budget for explicitly requested L-BFGS fits only.
-pub(super) fn lbfgs_budget(total: usize, n: usize) -> usize {
-    let steps = total - (total / 2).min(30);
-    if n <= 128 {
-        steps.min(32)
-    } else {
-        steps
-    }
-}
 
 #[derive(Clone, Copy)]
 pub(super) enum Family {
@@ -105,7 +97,8 @@ impl Family {
         }
     }
 
-    pub fn statistics(self, log_q: f64, log_v: f64) -> (f64, f64, f64) {
+    #[cfg(test)]
+    fn statistics(self, log_q: f64, log_v: f64) -> (f64, f64, f64) {
         match self.cell(log_q.exp(), log_v) {
             Some(cell) => (cell.log_z, cell.p, cell.mean),
             None => (f64::INFINITY, f64::NAN, f64::NAN),
@@ -206,14 +199,17 @@ pub(super) struct Joint<'a> {
     pub family: Family,
 }
 
+#[derive(Default)]
 pub(super) struct State {
     pub params: Vec<f64>,
     pub grad: Vec<f64>,
-    diag: Vec<f64>,
-    cross: Vec<f64>,
+    pub(crate) diag: Vec<f64>,
+    pub(crate) cross: Vec<f64>,
+    pub rounding_scale: f64,
     pub objective: f64,
     pub error: f64,
     pub max_q: f64,
+    pub domain_margin: Option<f64>,
     pub iterations: usize,
 }
 
@@ -253,12 +249,17 @@ impl Joint<'_> {
 
     fn pairs(&self, mut visit: impl FnMut(usize, usize, usize, Option<usize>)) {
         let n = self.n;
+        let mut skip = vec![false; n];
         for i in 0..n {
             if self.target[i] == 0. {
                 continue;
             }
-            for j in 0..n {
-                if self.target[n + j] == 0. || self.mask.is_masked(i, j) {
+            let excluded = self.mask.masked_cols_in_row(i);
+            for &j in excluded {
+                skip[j] = true;
+            }
+            for (j, &blocked) in skip.iter().enumerate() {
+                if self.target[n + j] == 0. || blocked {
                     continue;
                 }
                 if self.degree() {
@@ -266,6 +267,9 @@ impl Joint<'_> {
                 } else {
                     visit(i, n + j, 2 * n, None);
                 }
+            }
+            for &j in excluded {
+                skip[j] = false;
             }
         }
     }
@@ -306,9 +310,11 @@ impl Joint<'_> {
             } else {
                 Vec::new()
             },
+            rounding_scale: 0.,
             objective: 0.,
             error: 0.,
             max_q: 0.,
+            domain_margin: None,
             iterations,
         };
 
@@ -323,6 +329,7 @@ impl Joint<'_> {
             *sum = next;
         };
         for (&log_multiplier, &target) in theta.iter().zip(&self.target) {
+            state.rounding_scale += (log_multiplier * target).abs();
             add(-log_multiplier * target, &mut state.objective);
         }
         self.pairs(|a, b, c, d| {
@@ -344,6 +351,12 @@ impl Joint<'_> {
                 return;
             };
             state.max_q = state.max_q.max(q);
+            if matches!(self.family, Family::W(_))
+                && limits.get(a).copied().unwrap_or(0) == 0
+                && limits.get(b).copied().unwrap_or(0) == 0
+            {
+                state.domain_margin = Some(state.domain_margin.unwrap_or(1.).min(1. - q));
+            }
             add(log_z, &mut state.objective);
             if !state.cross.is_empty() {
                 let covariance = mean * (1. - p);
@@ -439,59 +452,39 @@ impl Joint<'_> {
 
     pub(super) fn refine_on_face(
         &self,
-        mut theta: Vec<f64>,
+        theta: Vec<f64>,
         tol: f64,
         used: usize,
         budget: usize,
         limits: &[u32],
     ) -> Option<State> {
         let coords = pcg::Coordinates::new(self, limits, joint_profile::mode());
-        let mut stats = Counters {
-            variables: theta.len(),
-            active: coords.len(),
-            evaluations: 1,
-            ..Counters::default()
-        };
-        let Some(mut state) = self.evaluate(&theta, used, limits) else {
-            joint_profile::record(stats);
-            return None;
-        };
-        while state.error > tol && state.iterations < budget {
-            let step = self.direction(&state, limits, &coords, &mut stats);
-            let slope = dot(&state.grad, &step);
-            if slope >= 0. || !slope.is_finite() {
-                break;
-            }
-            let mut scale = 10. / step.iter().fold(10_f64, |m, v| m.max(v.abs()));
-            let mut trial = theta.clone();
-            let slack = 64. * f64::EPSILON * (1. + state.objective.abs());
-            let mut accepted = false;
-            for _ in 0..48 {
-                for i in 0..theta.len() {
-                    trial[i] = theta[i] + scale * step[i];
-                }
-                stats.evaluations += 1;
-                if let Some(candidate) = self.evaluate(&trial, state.iterations + 1, limits) {
-                    let delta = candidate.objective - state.objective;
-                    if delta <= 1e-4 * scale * slope
-                        || (delta <= slack && candidate.error < state.error)
-                    {
-                        stats.steps += 1;
-                        state = candidate;
-                        theta = trial;
-                        accepted = true;
-                        break;
-                    }
-                }
-                stats.rejected += 1;
-                scale *= 0.5;
-            }
-            if !accepted {
-                break;
-            }
+        newton::solve(&JointDual(self, limits), theta, coords, tol, used, budget)
+    }
+}
+
+struct JointDual<'a>(&'a Joint<'a>, &'a [u32]);
+impl newton::Dual for JointDual<'_> {
+    fn evaluate(&self, t: &[f64], iteration: usize) -> Option<State> {
+        self.0.evaluate(t, iteration, self.1)
+    }
+    fn product(&self, s: &State, p: &[f64], out: &mut [f64]) {
+        self.0.product(s, p, out, self.1)
+    }
+    fn step_limit(&self, t: &[f64], p: &[f64]) -> f64 {
+        if !matches!(self.0.family, Family::W(_)) {
+            return f64::INFINITY;
         }
-        joint_profile::record(stats);
-        Some(state)
+        let mut limit = f64::INFINITY;
+        self.0.pairs(|i, j, _, _| {
+            if self.1.get(i).copied().unwrap_or(0) == 0
+                && self.1.get(j).copied().unwrap_or(0) == 0
+                && p[i] + p[j] > 0.
+            {
+                limit = limit.min(-(t[i] + t[j]) / (p[i] + p[j]));
+            }
+        });
+        limit
     }
 }
 

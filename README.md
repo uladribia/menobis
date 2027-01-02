@@ -42,6 +42,9 @@ fit = fit_model(
     self_loops=False,
 )
 
+if not fit.converged:
+    raise RuntimeError(fit.status)
+
 sample = sample_model(
     family=ModelFamily.ME,
     constraint=Constraint.STRENGTH,
@@ -49,6 +52,10 @@ sample = sample_model(
     seed=42,
 )
 ```
+
+Grand-canonical fits use [Newton-CG](docs/decisions/joint-grandcanonical.md)
+and exact reductions. Check `fit.converged` before sampling. Inspect
+`fit.diagnostics.newton` for a record of each numerical stage.
 
 ## CLI quickstart
 

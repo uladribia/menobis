@@ -1,12 +1,26 @@
 //! Packed PCG for H + D. H is always applied by streaming pairs.
-use super::{dot, Counters, Joint, Mode, State};
+use super::{dot, gauge::Gauge, joint_profile::Stop, newton::Dual, Counters, Joint, Mode, State};
 
-pub(super) struct Coordinates {
+pub(crate) struct Coordinates {
+    gauge: Gauge,
     free: Vec<usize>,
     blocks: Vec<(usize, usize, usize)>,
 }
 
 impl Coordinates {
+    pub(crate) fn all(n: usize) -> Self {
+        Self {
+            gauge: Gauge::default(),
+            free: (0..n).collect(),
+            blocks: vec![],
+        }
+    }
+    pub(crate) fn margins(mask: &crate::constraints::mask::PairMask, target: &[f64]) -> Self {
+        Self {
+            gauge: Gauge::build(mask, target, &[], false),
+            ..Self::all(target.len())
+        }
+    }
     pub(super) fn new(model: &Joint<'_>, limits: &[u32], mode: Mode) -> Self {
         // On a fixed-positive-weight face t = r I, only r log x + log z
         // is identifiable at this endpoint. Hold log x at its current value
@@ -29,7 +43,16 @@ impl Coordinates {
                 }
             }
         }
-        Self { free, blocks }
+        Self {
+            free,
+            blocks,
+            gauge: Gauge::build(
+                model.mask,
+                &model.target,
+                if reduce { limits } else { &[] },
+                model.degree(),
+            ),
+        }
     }
 
     pub(super) fn len(&self) -> usize {
@@ -64,35 +87,50 @@ fn apply(diag: &[f64], blocks: &[Block], r: &[f64], out: &mut [f64]) {
     }
 }
 
-impl Joint<'_> {
+impl Coordinates {
     pub(super) fn direction(
         &self,
+        model: &impl Dual,
         state: &State,
-        limits: &[u32],
-        coords: &Coordinates,
         stats: &mut Counters,
-    ) -> Vec<f64> {
-        let size = coords.len();
+    ) -> Result<Vec<f64>, Stop> {
+        let size = self.len();
+        if state.grad.len() == 1 {
+            let h = state.diag[0];
+            stats.min_curvature = h;
+            if !h.is_finite() {
+                return Err(Stop::NonFinite);
+            }
+            if h < 0. {
+                return Err(Stop::NegativeCurvature);
+            }
+            if h == 0. {
+                return Err(Stop::Stalled);
+            }
+            let step = -state.grad[0] / h;
+            stats.model_curvature = h * step * step;
+            return Ok(vec![step]);
+        }
         let mut step = vec![0.; size];
-        let mut r: Vec<_> = coords.free.iter().map(|&i| -state.grad[i]).collect();
-        let ridge: Vec<_> = coords
+        let mut r: Vec<_> = self.free.iter().map(|&i| -state.grad[i]).collect();
+        let ridge: Vec<_> = self
             .free
             .iter()
-            .map(|&i| 1e-11 * state.diag[i].max(1.))
+            .map(|&i| stats.regularization * state.diag[i].max(1.))
             .collect();
-        let diag: Vec<_> = coords
+        let diag: Vec<_> = self
             .free
             .iter()
             .zip(&ridge)
             .map(|(&i, s)| state.diag[i] + s)
             .collect();
-        let blocks: Vec<_> = coords
+        let blocks: Vec<_> = self
             .blocks
             .iter()
             .filter_map(|&(i, a, b)| Block::new(a, b, &diag, state.cross[i]))
             .collect();
         stats.blocks += blocks.len();
-        stats.fallbacks += coords.blocks.len() - blocks.len();
+        stats.fallbacks += self.blocks.len() - blocks.len();
         let mut z = vec![0.; size];
         apply(&diag, &blocks, &r, &mut z);
         let mut p = z.clone();
@@ -100,31 +138,63 @@ impl Joint<'_> {
         let threshold = rz * state.error.clamp(1e-8, 1e-3);
         // H_reduced = E^T H E, where E inserts zeros in eliminated coordinates.
         // Reuse two O(N) scratch buffers and never materialize H.
-        let mut full = vec![0.; self.target.len()];
-        let mut hp = vec![0.; self.target.len()];
+        let mut full = vec![0.; state.grad.len()];
+        let mut hp = vec![0.; state.grad.len()];
         for _ in 0..(2 * size).min(80) {
-            if !rz.is_finite() || rz <= 0. {
+            if !rz.is_finite() {
+                return Err(Stop::NonFinite);
+            }
+            if rz <= 0. {
                 break;
             }
             hp.fill(0.);
-            for (j, &i) in coords.free.iter().enumerate() {
+            for (j, &i) in self.free.iter().enumerate() {
                 full[i] = p[j];
-                hp[i] = ridge[j] * p[j];
             }
-            self.product(state, &full, &mut hp, limits);
+            model.product(state, &full, &mut hp);
             stats.products += 1;
-            let curvature: f64 = coords.free.iter().zip(&p).map(|(&i, v)| hp[i] * v).sum();
-            if curvature <= 0. || !curvature.is_finite() {
-                break;
+            let raw = dot(&full, &hp);
+            let norm = dot(&p, &p);
+            let scale: f64 = self
+                .free
+                .iter()
+                .enumerate()
+                .map(|(j, &i)| p[j] * p[j] * state.diag[i])
+                .sum();
+            if !raw.is_finite() || !norm.is_finite() || !scale.is_finite() {
+                return Err(Stop::NonFinite);
+            }
+            stats.min_curvature = stats.min_curvature.min(raw / norm);
+            if raw < -1e-10 * scale {
+                return Err(Stop::NegativeCurvature);
+            }
+            if raw <= 64. * f64::EPSILON * scale {
+                stats.flat_products += 1;
+                // Truncate after useful Krylov steps. Otherwise use the
+                // regularized first step and let the line search safeguard it.
+                if step.iter().any(|&v| v != 0.) {
+                    break;
+                }
+            }
+            let mut curvature = raw;
+            for (j, &i) in self.free.iter().enumerate() {
+                hp[i] += ridge[j] * p[j];
+                curvature += ridge[j] * p[j] * p[j];
+            }
+            if !curvature.is_finite() || curvature <= 0. {
+                return Err(Stop::Stalled);
             }
             let alpha = rz / curvature;
-            for (j, &i) in coords.free.iter().enumerate() {
+            for (j, &i) in self.free.iter().enumerate() {
                 step[j] += alpha * p[j];
                 r[j] -= alpha * hp[i];
             }
             apply(&diag, &blocks, &r, &mut z);
             let next = dot(&r, &z);
-            if next <= threshold || !next.is_finite() {
+            if !next.is_finite() {
+                return Err(Stop::NonFinite);
+            }
+            if next <= threshold {
                 break;
             }
             for i in 0..size {
@@ -132,10 +202,13 @@ impl Joint<'_> {
             }
             rz = next;
         }
-        for (&i, v) in coords.free.iter().zip(step) {
+        for (&i, &v) in self.free.iter().zip(&step) {
             full[i] = v;
         }
-        full
+        stats.model_curvature =
+            -dot(&state.grad, &full) - step.iter().zip(ridge).map(|(s, d)| s * s * d).sum::<f64>();
+        self.gauge.project(&mut full);
+        Ok(full)
     }
 }
 

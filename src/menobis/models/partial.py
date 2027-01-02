@@ -1,6 +1,6 @@
 """Partial-constraint fitting: some p_ij known, rest fitted from ME models.
 
-All heavy logic (mask building, excess computation, IPF, intensity assembly)
+All heavy logic (mask building, excess computation, Newton-CG, intensity assembly)
 runs in Rust. Python only validates inputs and wraps results.
 """
 
