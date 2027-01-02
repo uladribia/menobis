@@ -3,9 +3,9 @@ use super::*;
 use menobis_core::{
     distribution::OccupationFamily,
     filter::{detect_absent_provider, filter_observed_provider, AbsentFilterOptions},
+    fitting::compact::{self, CompactFit},
     generation::grandcanonical::sample_provider,
     pairs::{BoundaryProvider, PairDistributionProvider},
-    fitting::compact::{self, CompactFit},
 };
 
 type Params = (
@@ -76,10 +76,7 @@ fn filter<P: PairDistributionProvider>(
 ) -> PyResult<(ObservedFilter, Option<AbsentFilter>)> {
     if sources.len() != targets.len()
         || targets.len() != counts.len()
-        || sources
-            .iter()
-            .chain(&targets)
-            .any(|&i| i as usize >= n)
+        || sources.iter().chain(&targets).any(|&i| i as usize >= n)
     {
         return Err(PyValueError::new_err("invalid edge table for boundary fit"));
     }
@@ -121,16 +118,36 @@ pub(crate) struct CompactModel {
 }
 
 type Parameters = (
-    Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, f64, f64, u32,
-    Vec<u32>, Vec<(usize, f64)>, bool, usize,
+    Vec<f64>,
+    Vec<f64>,
+    Vec<f64>,
+    Vec<f64>,
+    f64,
+    f64,
+    u32,
+    Vec<u32>,
+    Vec<(usize, f64)>,
+    bool,
+    usize,
 );
 
 #[pymethods]
 impl CompactModel {
     fn parameters(&self) -> Parameters {
         let f = &self.fit;
-        (f.x.clone(), f.y.clone(), f.z.clone(), f.w.clone(), f.lam, f.gamma,
-         f.constant_weight, f.limits.clone(), f.boundary.clone(), f.converged, f.iterations)
+        (
+            f.x.clone(),
+            f.y.clone(),
+            f.z.clone(),
+            f.w.clone(),
+            f.lam,
+            f.gamma,
+            f.constant_weight,
+            f.limits.clone(),
+            f.boundary.clone(),
+            f.converged,
+            f.iterations,
+        )
     }
 
     fn sample(&self, seed: u64) -> (Vec<u64>, Vec<u64>, Vec<u64>) {
@@ -160,10 +177,20 @@ impl CompactModel {
 
     #[pyo3(signature=(sources, targets, counts, options=None))]
     fn filter(
-        &self, sources: Vec<u64>, targets: Vec<u64>, counts: Vec<u64>,
+        &self,
+        sources: Vec<u64>,
+        targets: Vec<u64>,
+        counts: Vec<u64>,
         options: Option<(f64, f64, f64, Option<usize>)>,
     ) -> PyResult<(ObservedFilter, Option<AbsentFilter>)> {
-        filter(&self.fit, self.fit.x.len(), sources, targets, counts, options)
+        filter(
+            &self.fit,
+            self.fit.x.len(),
+            sources,
+            targets,
+            counts,
+            options,
+        )
     }
 }
 
@@ -190,7 +217,11 @@ pub(crate) fn fit_compact(
         "negative_binomial" => OccupationFamily::NegativeBinomial(layers),
         _ => return Err(PyValueError::new_err("unknown occupation family")),
     };
-    let opts = CostFitOptions { self_loops: loops, tolerance, max_iterations: budget };
+    let opts = CostFitOptions {
+        self_loops: loops,
+        tolerance,
+        max_iterations: budget,
+    };
     let fit = compact::fit(law, strengths, degrees, edges, cost, coords, known, opts)
         .map_err(PyValueError::new_err)?;
     Ok(CompactModel { fit })

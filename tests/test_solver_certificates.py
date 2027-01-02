@@ -131,7 +131,10 @@ def test_joint_moments(
         from benchmarks.certificates import certify
 
         targets = SimpleNamespace(
-            strength_out=so, strength_in=si, degree_out=ko, degree_in=ki,
+            strength_out=so,
+            strength_in=si,
+            degree_out=ko,
+            degree_in=ki,
             total_edges=ko.sum(),
         )
         name = "strength-degree" if degree else "strength-edges"

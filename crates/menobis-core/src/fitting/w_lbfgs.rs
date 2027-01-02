@@ -73,8 +73,15 @@ pub fn fit_strength_cost_w_lbfgs(
 ) -> StrengthCostFitResult {
     let mask = PairMask::from_self_loops(strength_out.len(), opts.self_loops);
     fit_strength_cost_w_lbfgs_masked(
-        strength_out, strength_in, coord_x, coord_y, target_cost, layers,
-        &mask, opts.tolerance, opts.max_iterations,
+        strength_out,
+        strength_in,
+        coord_x,
+        coord_y,
+        target_cost,
+        layers,
+        &mask,
+        opts.tolerance,
+        opts.max_iterations,
     )
 }
 
@@ -99,9 +106,8 @@ pub fn fit_strength_cost_w_lbfgs_masked(
     };
     let opts = &opts;
     let n = strength_out.len();
-    let excluded = |i: usize, j: usize| {
-        mask.is_masked(i, j) || strength_out[i] == 0. || strength_in[j] == 0.
-    };
+    let excluded =
+        |i: usize, j: usize| mask.is_masked(i, j) || strength_out[i] == 0. || strength_in[j] == 0.;
     let r_min = 1e-4_f64;
     let m = f64::from(layers);
     let n_active = if opts.self_loops { n } else { n - 1 };
@@ -180,12 +186,12 @@ pub fn fit_strength_cost_w_lbfgs_masked(
                     }
                     let mut pred = 0.0;
                     let mut dpred = 0.0;
-                    for i in 0..n {
+                    for (i, &ai) in a.iter().enumerate() {
                         if excluded(i, j) {
                             continue;
                         }
                         let d = pair_dist(&coord_mode, i, j);
-                        let r = (a[i] + b[j] + gamma * d).max(r_min);
+                        let r = (ai + b[j] + gamma * d).max(r_min);
                         pred += w_mean(r, layers);
                         dpred += w_mean_deriv(r, layers);
                     }
@@ -206,12 +212,12 @@ pub fn fit_strength_cost_w_lbfgs_masked(
                     }
                     let mut pred = 0.0;
                     let mut dpred = 0.0;
-                    for j in 0..n {
+                    for (j, &bj) in b.iter().enumerate() {
                         if excluded(i, j) {
                             continue;
                         }
                         let d = pair_dist(&coord_mode, i, j);
-                        let r = (a[i] + b[j] + gamma * d).max(r_min);
+                        let r = (a[i] + bj + gamma * d).max(r_min);
                         pred += w_mean(r, layers);
                         dpred += w_mean_deriv(r, layers);
                     }
@@ -229,24 +235,24 @@ pub fn fit_strength_cost_w_lbfgs_masked(
                 let mut max_err = 0.0_f64;
                 for i in 0..n {
                     let mut p = 0.0;
-                    for j in 0..n {
+                    for (j, &bj) in b.iter().enumerate() {
                         if excluded(i, j) {
                             continue;
                         }
                         let d = pair_dist(&coord_mode, i, j);
-                        let r = (a[i] + b[j] + gamma * d).max(r_min);
+                        let r = (a[i] + bj + gamma * d).max(r_min);
                         p += w_mean(r, layers);
                     }
                     max_err = max_err.max((p - strength_out[i]).abs());
                 }
                 for j in 0..n {
                     let mut p = 0.0;
-                    for i in 0..n {
+                    for (i, &ai) in a.iter().enumerate() {
                         if excluded(i, j) {
                             continue;
                         }
                         let d = pair_dist(&coord_mode, i, j);
-                        let r = (a[i] + b[j] + gamma * d).max(r_min);
+                        let r = (ai + b[j] + gamma * d).max(r_min);
                         p += w_mean(r, layers);
                     }
                     max_err = max_err.max((p - strength_in[j]).abs());
@@ -280,13 +286,13 @@ pub fn fit_strength_cost_w_lbfgs_masked(
     // Expected cost given (a, b, gamma)
     let expected_cost_fn = |a: &[f64], b: &[f64], gamma: f64| -> f64 {
         let mut cost = 0.0;
-        for i in 0..n {
-            for j in 0..n {
+        for (i, &ai) in a.iter().enumerate() {
+            for (j, &bj) in b.iter().enumerate() {
                 if excluded(i, j) {
                     continue;
                 }
                 let d = pair_dist(&coord_mode, i, j);
-                let r = (a[i] + b[j] + gamma * d).max(r_min);
+                let r = (ai + bj + gamma * d).max(r_min);
                 cost += d * w_mean(r, layers);
             }
         }
@@ -393,29 +399,30 @@ pub fn fit_strength_cost_w_lbfgs_masked(
     let mut max_err = 0.0_f64;
     for i in 0..n {
         let mut p = 0.0;
-        for j in 0..n {
+        for (j, &bj) in best_b.iter().enumerate() {
             if excluded(i, j) {
                 continue;
             }
             let d = pair_dist(&coord_mode, i, j);
-            let r = (best_a[i] + best_b[j] + best_gamma * d).max(r_min);
+            let r = (best_a[i] + bj + best_gamma * d).max(r_min);
             p += w_mean(r, layers);
         }
         max_err = max_err.max((p - strength_out[i]).abs());
     }
     for j in 0..n {
         let mut p = 0.0;
-        for i in 0..n {
+        for (i, &ai) in best_a.iter().enumerate() {
             if excluded(i, j) {
                 continue;
             }
             let d = pair_dist(&coord_mode, i, j);
-            let r = (best_a[i] + best_b[j] + best_gamma * d).max(r_min);
+            let r = (ai + best_b[j] + best_gamma * d).max(r_min);
             p += w_mean(r, layers);
         }
         max_err = max_err.max((p - strength_in[j]).abs());
     }
-    let converged = max_err < opts.tolerance && best_cost_err <= opts.tolerance * target_cost.abs().max(1.);
+    let converged =
+        max_err < opts.tolerance && best_cost_err <= opts.tolerance * target_cost.abs().max(1.);
 
     let x: Vec<f64> = best_a.iter().map(|&ai| (-ai).exp()).collect();
     let y: Vec<f64> = best_b.iter().map(|&bj| (-bj).exp()).collect();
@@ -581,7 +588,8 @@ fn w_dual_objective_gradient(
         for j in 0..n {
             if (!opts.self_loops && i == j)
                 || mask.is_some_and(|pairs| pairs.is_masked(i, j))
-                || strength_out[i] == 0. || strength_in[j] == 0.
+                || strength_out[i] == 0.
+                || strength_in[j] == 0.
             {
                 continue;
             }

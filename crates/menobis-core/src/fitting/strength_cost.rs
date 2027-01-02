@@ -403,7 +403,7 @@ mod tests {
         );
         eprintln!(
             "B IPF gamma=0: converged={} iters={} x={:?} y={:?}",
-            fit.converged, fit.iterations, &fit.x, &fit.y
+            fit.converged, fit.iterations, fit.x, fit.y
         );
         assert!(fit.converged, "B IPF at gamma=0 did not converge");
     }
