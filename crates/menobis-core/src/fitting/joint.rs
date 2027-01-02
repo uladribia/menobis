@@ -8,7 +8,7 @@ use super::joint_profile::{self, Counters, Mode};
 use super::{StrengthDegreeFitResult, StrengthEdgesFitResult};
 use crate::constraints::mask::PairMask;
 
-/// Keep L-BFGS as the first stage. For small networks limit the warm start to 32 steps.
+/// Warm-start budget for explicitly requested L-BFGS fits only.
 pub(super) fn lbfgs_budget(total: usize, n: usize) -> usize {
     let steps = total - (total / 2).min(30);
     if n <= 128 {
@@ -33,6 +33,78 @@ struct Cell {
 }
 
 impl Family {
+    /// Fit E = sum p_ij with the same free-pair initialization as a residual fit.
+    pub(super) fn fit_edges(
+        self,
+        so: &[f64],
+        si: &[f64],
+        edges: f64,
+        mask: &PairMask,
+        tol: f64,
+        budget: usize,
+    ) -> StrengthEdgesFitResult {
+        let n = mask.n();
+        if so.len() == n
+            && si.len() == n
+            && edges > 0.
+            && edges < mask.n_free() as f64
+            && edges <= so.iter().sum::<f64>()
+        {
+            let target = [so, si, &[edges]].concat();
+            let problem = Joint {
+                n,
+                family: self,
+                mask,
+                target,
+            };
+            if let Some(state) = problem.solve_on_face(tol, budget, &[]) {
+                return state.edges_fit(n, tol);
+            }
+        }
+        StrengthEdgesFitResult {
+            x: vec![0.; n],
+            y: vec![0.; n],
+            lam: 0.,
+            converged: false,
+            iterations: 0,
+        }
+    }
+
+    /// Fit row and column sums of p_ij alongside those of E[t_ij].
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn fit_degree(
+        self,
+        so: &[f64],
+        si: &[f64],
+        ko: &[f64],
+        ki: &[f64],
+        mask: &PairMask,
+        tol: f64,
+        budget: usize,
+    ) -> StrengthDegreeFitResult {
+        let n = mask.n();
+        let margins = [so, si, ko, ki];
+        if margins.iter().all(|v| v.len() == n) {
+            let problem = Joint {
+                n,
+                family: self,
+                mask,
+                target: margins.concat(),
+            };
+            if let Some(state) = problem.solve_on_face(tol, budget, &[]) {
+                return state.degree_fit(n, tol);
+            }
+        }
+        StrengthDegreeFitResult {
+            x: vec![0.; n],
+            y: vec![0.; n],
+            z: vec![0.; n],
+            w: vec![0.; n],
+            converged: false,
+            iterations: 0,
+        }
+    }
+
     pub fn statistics(self, log_q: f64, log_v: f64) -> (f64, f64, f64) {
         match self.cell(log_q.exp(), log_v) {
             Some(cell) => (cell.log_z, cell.p, cell.mean),
@@ -326,6 +398,32 @@ impl Joint<'_> {
                 out[k] += dk;
             }
         });
+    }
+
+    /// Start directly in log coordinates for ME/B and all compact masked fits.
+    /// q = x_i y_j and v = z_i w_j (or lambda) give p = v G(q)/(1 + v G(q)).
+    /// Seed the support multiplier with empirical odds and let Newton adjust both.
+    pub(super) fn solve_on_face(&self, tol: f64, budget: usize, limits: &[u32]) -> Option<State> {
+        let n = self.n;
+        let edges = if self.degree() {
+            self.target[2 * n..3 * n].iter().sum::<f64>()
+        } else {
+            self.target[2 * n]
+        };
+        let density = (edges / self.mask.n_free().max(1) as f64).clamp(1e-8, 1. - 1e-8);
+        let q = match self.family {
+            Family::Me => 1.,
+            Family::B(0) | Family::W(0) => return None,
+            Family::B(m) => 1. / f64::from(m),
+            Family::W(m) => {
+                let excess = self.target[..n].iter().sum::<f64>() / edges - 1.;
+                (excess / (excess + f64::from(m))).clamp(0.01, 0.9)
+            }
+        };
+        let v = (density / (1. - density)).ln();
+        let mut theta = vec![if self.degree() { v / 2. } else { v }; self.target.len()];
+        theta[..2 * n].fill(q.ln() / 2.);
+        self.refine_on_face(theta, tol, 0, budget, limits)
     }
 
     pub fn solve(&self, tol: f64, budget: usize) -> Option<State> {

@@ -1,13 +1,14 @@
 //! Multi-edge (ME/Poisson-family) fitting routines.
 
 use super::b::binary_probability;
+use super::joint::Family;
 use super::support::{coord_distance, max_abs_delta, max_pair_delta};
 use super::{FitResult, StrengthCostFitResult, StrengthDegreeFitResult, StrengthEdgesFitResult};
 use crate::constraints::mask::PairMask;
 
 /// Fit exact grand-canonical ME fixed-strength-and-edge-count zero-inflated constraints.
 ///
-/// Uses L-BFGS optimization of the NLL dual with 2N+1 parameters.
+/// Uses damped Newton-CG on the dual with 2N+1 parameters.
 #[must_use]
 pub fn balance_strength_edges_poisson(
     strength_out: &[f64],
@@ -19,7 +20,7 @@ pub fn balance_strength_edges_poisson(
 ) -> StrengthEdgesFitResult {
     let n = strength_out.len();
     let mask = PairMask::from_self_loops(n, self_loops);
-    super::me_lbfgs::fit_strength_edges_poisson_lbfgs(
+    Family::Me.fit_edges(
         strength_out,
         strength_in,
         target_edges,
@@ -31,10 +32,7 @@ pub fn balance_strength_edges_poisson(
 
 /// Fit exact grand-canonical ME fixed-strength-degree zero-inflated constraints.
 ///
-/// Uses L-BFGS optimization of the NLL dual objective for the Zero-Inflated
-/// Poisson grand-canonical ensemble. This approach directly minimizes the
-/// convex dual, providing better numerical stability and scalability than
-/// the previous damped log-domain balancing for heterogeneous networks.
+/// Uses damped Newton-CG on the zero-inflated Poisson dual.
 ///
 /// Pair statistics:
 /// E[t_ij] = v_ij * q_ij * exp(q_ij) / (1 + v_ij*(exp(q_ij)-1))
@@ -52,7 +50,7 @@ pub fn balance_strength_degree_poisson(
 ) -> StrengthDegreeFitResult {
     let n = strength_out.len();
     let mask = PairMask::from_self_loops(n, self_loops);
-    super::me_lbfgs::fit_strength_degree_poisson_lbfgs(
+    Family::Me.fit_degree(
         strength_out,
         strength_in,
         degree_out,
@@ -69,10 +67,7 @@ fn me_sd_occupation(q: f64, v: f64) -> f64 {
     me_sd_pair_statistics_from_values(q, v).0
 }
 
-/// Sparse-mask L-BFGS solver for ME strength-degree.
-///
-/// Uses L-BFGS optimization with `PairMask` to handle frozen pairs.
-/// Memory is O(N) per rayon thread.
+/// Sparse-mask Newton-CG solver for ME strength-degree with frozen pairs.
 #[must_use]
 pub fn balance_sparse_masked_strength_degree_poisson(
     strength_out: &[f64],
@@ -83,7 +78,7 @@ pub fn balance_sparse_masked_strength_degree_poisson(
     tolerance: f64,
     max_iterations: usize,
 ) -> StrengthDegreeFitResult {
-    super::me_lbfgs::fit_strength_degree_poisson_lbfgs(
+    Family::Me.fit_degree(
         strength_out,
         strength_in,
         degree_out,

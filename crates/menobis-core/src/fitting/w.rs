@@ -265,133 +265,123 @@ pub fn strength_cost_residuals(
     )
 }
 
-/// Masked W(M) strength IPF: iterates x,y such that E[t_ij]=M*q/(1-q) where q=x_i*y_j.
-///
-/// Respects arbitrary `PairMask` (self-loops + known pairs).
+// Build one row or column at a time from the sparse mask. A zero multiplier
+// contributes neither weight nor slope, including on an excluded diagonal.
+fn free_factors(values: &[f64], excluded: &[usize], free: &mut [f64]) {
+    free.copy_from_slice(values);
+    for &j in excluded {
+        free[j] = 0.;
+    }
+}
+
+/// Update one set of W multipliers on the free pairs. For q = u v,
+/// E[t] = M q/(1-q) and dE[t]/du = M v/(1-q)^2. Limit upward steps
+/// to half the distance to the first pole. A frozen pair sets no bound.
+fn update_axis<'a>(
+    values: &mut [f64],
+    other: &[f64],
+    targets: &[f64],
+    layers: f64,
+    excluded: impl Fn(usize) -> &'a [usize],
+    free: &mut [f64],
+) {
+    for (i, (u, &target)) in values.iter_mut().zip(targets).enumerate() {
+        if target == 0. {
+            continue;
+        }
+        let mut predicted = 0.;
+        let mut slope = 0.;
+        let mut peak = 0_f64;
+        free_factors(other, excluded(i), free);
+        for &v in free.iter() {
+            peak = peak.max(v);
+            let q = *u * v;
+            let inv = 1. / (1. - q);
+            predicted += layers * q * inv;
+            slope += layers * v * inv * inv;
+        }
+        if slope > 0. {
+            let step = (target - predicted) / slope;
+            let room = (1. - *u * peak) / peak;
+            let trial = (*u + step.min(0.5 * room)).max(0.);
+            // Even a half step can round to the pole at machine precision.
+            if trial * peak < 1. {
+                *u = trial;
+            }
+        }
+    }
+}
+
+/// Masked W(M) strength fit. Test both free margins at the same iterate.
+/// Small changes in x,y do not bound moment errors as x_i y_j approaches one.
 #[must_use]
-#[allow(clippy::needless_range_loop)]
 pub fn balance_sparse_masked_strength_w(
     strength_out: &[f64],
     strength_in: &[f64],
-    mask: &crate::constraints::mask::PairMask,
+    mask: &PairMask,
     layers: u32,
     tolerance: f64,
     max_iterations: usize,
 ) -> super::FitResult {
     let n = strength_out.len();
     let m = f64::from(layers);
-    let total: f64 = strength_out.iter().sum();
-    // Initialize: x_i*y_j should give q such that M*q/(1-q) ~ avg occupation per pair
-    // avg_weight = total / n_free, q = avg/(avg+M), sqrt for factorization
-    let n_free = mask.n_free().max(1) as f64;
-    let avg = total / n_free;
-    let q_init = (avg / (avg + m)).sqrt().clamp(1e-8, 0.5);
-    let mut x: Vec<f64> = strength_out
-        .iter()
-        .map(|&s| if s > 0.0 { q_init } else { 0.0 })
-        .collect();
-    let mut y: Vec<f64> = strength_in
-        .iter()
-        .map(|&s| if s > 0.0 { q_init } else { 0.0 })
-        .collect();
-
-    let q_max = 1.0 - 1e-8;
-
-    for iter in 0..max_iterations {
-        let x_old = x.clone();
-        let y_old = y.clone();
-
-        // Update y[j]: target s_in[j] = sum_i M * x[i]*y[j] / (1 - x[i]*y[j])
-        for j in 0..n {
-            if strength_in[j] <= 0.0 {
-                y[j] = 0.0;
-                continue;
-            }
-            let mut pred = 0.0;
-            let mut dpred = 0.0;
-            for i in 0..n {
-                if mask.is_masked(i, j) {
-                    continue;
-                }
-                let q = (x[i] * y[j]).min(q_max);
-                if q <= 0.0 {
-                    continue;
-                }
-                let omq = 1.0 - q;
-                pred += m * q / omq;
-                // d/dy[j] of M*x[i]*y[j]/(1-x[i]*y[j]) = M*x[i]/(1-q)^2
-                dpred += m * x[i] / (omq * omq);
-            }
-            if dpred > 1e-15 {
-                let step = (strength_in[j] - pred) / dpred;
-                let new_y = (y[j] + step).max(1e-15);
-                y[j] = new_y;
-            }
-        }
-
-        // Update x[i]: target s_out[i]
-        for i in 0..n {
-            if strength_out[i] <= 0.0 {
-                x[i] = 0.0;
-                continue;
-            }
-            let mut pred = 0.0;
-            let mut dpred = 0.0;
-            for j in 0..n {
-                if mask.is_masked(i, j) {
-                    continue;
-                }
-                let q = (x[i] * y[j]).min(q_max);
-                if q <= 0.0 {
-                    continue;
-                }
-                let omq = 1.0 - q;
-                pred += m * q / omq;
-                dpred += m * y[j] / (omq * omq);
-            }
-            if dpred > 1e-15 {
-                let step = (strength_out[i] - pred) / dpred;
-                let new_x = (x[i] + step).max(1e-15);
-                x[i] = new_x;
-            }
-        }
-
-        // Clamp q products
-        for i in 0..n {
-            for j in 0..n {
-                if mask.is_masked(i, j) {
-                    continue;
-                }
-                if x[i] * y[j] >= q_max {
-                    let scale = (q_max * 0.99) / (x[i] * y[j]);
-                    x[i] *= scale.sqrt();
-                    y[j] *= scale.sqrt();
-                }
-            }
-        }
-
-        // Convergence check
-        let max_delta = x
+    let avg = strength_out.iter().sum::<f64>() / mask.n_free().max(1) as f64;
+    let initial = (avg / (avg + m)).sqrt().clamp(1e-8, 0.5);
+    let init = |targets: &[f64]| -> Vec<f64> {
+        targets
             .iter()
-            .zip(x_old.iter())
-            .chain(y.iter().zip(y_old.iter()))
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0_f64, f64::max);
-        if max_delta < tolerance {
-            return super::FitResult {
-                x,
-                y,
-                converged: true,
-                iterations: iter + 1,
-            };
+            .map(|&s| if s > 0. { initial } else { 0. })
+            .collect()
+    };
+    let mut x = init(strength_out);
+    let mut y = init(strength_in);
+    let mut rows = vec![0.; n];
+    let mut cols = vec![0.; n];
+    let mut free = vec![0.; n];
+    let mut iterations = 0;
+    let converged = loop {
+        rows.copy_from_slice(strength_out);
+        cols.copy_from_slice(strength_in);
+        for (i, &xi) in x.iter().enumerate() {
+            free_factors(&y, mask.masked_cols_in_row(i), &mut free);
+            for (j, &yj) in free.iter().enumerate() {
+                let q = xi * yj;
+                let mean = m * q / (1. - q);
+                rows[i] -= mean;
+                cols[j] -= mean;
+            }
         }
-    }
-
+        if super::support::moments_match(&rows, strength_out, tolerance)
+            && super::support::moments_match(&cols, strength_in, tolerance)
+        {
+            break true;
+        }
+        if iterations == max_iterations {
+            break false;
+        }
+        update_axis(
+            &mut y,
+            &x,
+            strength_in,
+            m,
+            |j| mask.masked_rows_in_col(j),
+            &mut free,
+        );
+        update_axis(
+            &mut x,
+            &y,
+            strength_out,
+            m,
+            |i| mask.masked_cols_in_row(i),
+            &mut free,
+        );
+        iterations += 1;
+    };
     super::FitResult {
         x,
         y,
-        converged: false,
-        iterations: max_iterations,
+        converged,
+        iterations,
     }
 }
 
