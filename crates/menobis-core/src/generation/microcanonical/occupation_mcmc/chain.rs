@@ -10,6 +10,7 @@ use rand::Rng;
 use rand::SeedableRng;
 use std::time::Instant;
 
+use super::super::trace::{self, Stage};
 use super::cost_fit;
 use super::domain::PairDomain;
 use super::errors::FixedStrengthCostError;
@@ -21,6 +22,7 @@ use super::fixed_edges::{repair_to_edge_target, residual_edge_target};
 use super::initializer::initialize_table;
 use super::move_cycle::{occupied_cycle4_step, Cycle4Proposal};
 use super::problem::{FixedStrengthProblem, ResidualStrengthProblem};
+use super::reduction::constant_count;
 use super::repair;
 use super::state::StrengthState;
 use super::target::StrengthTarget;
@@ -31,7 +33,7 @@ use crate::pairs::PairCostProvider;
 use crate::OccNum;
 
 /// Per-stage benchmark metrics for the fixed-strength pipeline (§35).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct FixedStrengthBenchMetrics {
     /// Wall time for construction (initialize_table + State::new).
     pub construction_time_s: f64,
@@ -322,7 +324,7 @@ pub fn sample_fixed_strength_edges(
 }
 
 /// Per-stage diagnostics for the fixed-(s,E) pipeline (§34–§35).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct FixedStrengthEdgesBench {
     /// Wall time for compressed construction.
     pub construction_time_s: f64,
@@ -363,6 +365,19 @@ pub fn sample_fixed_strength_edges_bench(
     let residual = problem.into_residual()?;
     let residual_target = residual_edge_target(full_target_edges, &fixed_pairs)?;
     validate_edge_target(&residual, residual_target)?;
+    if let Some((net, stage)) = constant_count(&residual, Some(residual_target), &config)? {
+        return Ok((
+            merge_fixed_pairs(net, &fixed_pairs)?,
+            FixedStrengthEdgesBench {
+                construction_time_s: stage.initialization_s,
+                mcmc_time_s: stage.sampling_s,
+                initial_edges: residual_target,
+                best_edges: residual_target,
+                target_edges: residual_target,
+                ..Default::default()
+            },
+        ));
+    }
 
     // ---- Construction + structural repair ----
     let n = residual.domain.node_count();
@@ -433,6 +448,16 @@ pub fn sample_fixed_strength_edges_bench(
     }
     let mcmc_time_s = t0.elapsed().as_secs_f64();
 
+    Stage {
+        kernel: "edge_bridge",
+        proposals: counters.outer_proposals,
+        accepted: counters.local_accepted + counters.bridge_successful_returns,
+        timeouts: counters.bridge_timeouts,
+        initialization_s: construction_time_s + structural_repair_time_s + edge_repair_time_s,
+        sampling_s: mcmc_time_s,
+        ..Default::default()
+    }
+    .record();
     // ---- Exact-E residual network + merge fixed pairs ----
     let residual_network = state.to_sampled_network();
     let network = merge_fixed_pairs(residual_network, &fixed_pairs)?;
@@ -533,19 +558,7 @@ pub fn sample_fixed_strength(
     problem: ResidualStrengthProblem,
     config: McmcConfig,
 ) -> Result<SampledNetwork, FixedStrengthError> {
-    let family = problem.family;
-    let seed = config.seed;
-    let mut rng = StdRng::seed_from_u64(seed);
-
-    let mut state = init_state(&problem, &mut rng)?;
-    let (_, _, _) = repair_state(&mut state, &problem, &mut rng)?;
-
-    let target = StrengthTarget::new(family);
-    let mut chain = FixedStrengthChain::new(state, target, problem.domain, config)?;
-    chain.burn_in(&mut rng);
-    let network = chain.sample(&mut rng);
-
-    Ok(network)
+    sample_fixed_strength_bench(problem, config).map(|(network, _)| network)
 }
 
 /// Fixed-strength sampling with a cost provider (Phase 5).
@@ -589,6 +602,18 @@ pub fn sample_fixed_strength_bench(
     problem: ResidualStrengthProblem,
     config: McmcConfig,
 ) -> Result<(SampledNetwork, FixedStrengthBenchMetrics), FixedStrengthError> {
+    if let Some((net, stage)) = constant_count(&problem, None, &config)? {
+        let metrics = FixedStrengthBenchMetrics {
+            construction_time_s: stage.initialization_s,
+            occupied_pairs: net.sources.len(),
+            mcmc_time_s: stage.sampling_s,
+            mcmc_proposals: stage.proposals,
+            mcmc_accepted: stage.accepted,
+            mcmc_held: stage.held.unwrap_or(0),
+            ..Default::default()
+        };
+        return Ok((net, metrics));
+    }
     let family = problem.family;
     let seed = config.seed;
     let mut rng = StdRng::seed_from_u64(seed);
@@ -618,6 +643,13 @@ pub fn sample_fixed_strength_bench(
     let mcmc_accepted = chain.counters.accepted;
     let mcmc_held = chain.counters.held;
 
+    Stage::chain(
+        "strength",
+        &chain.counters,
+        construction_time_s + repair_time_s,
+        mcmc_time_s,
+    )
+    .record();
     // Phase 4: Final sampling (convert to network).
     let t0 = Instant::now();
     let network = chain.state.to_sampled_network();
@@ -1187,7 +1219,7 @@ use super::fixed_degrees::{
 /// (plan Part I): the production path no longer runs compressed
 /// construction, structural repair, edge repair, or degree repair
 /// (§46–§47).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct FixedStrengthDegreeBench {
     /// Wall time for the extras-first direct constructor.
     pub direct_init_time_s: f64,
@@ -1259,8 +1291,8 @@ pub fn sample_fixed_strength_degree_bench(
 
 /// One-shot fixed-(s,k) sampling without diagnostics (§25).
 ///
-/// The production path runs the same pipeline as the bench variant with
-/// return-change tracking disabled: zero full-state snapshots per trace.
+/// Only a diagnostics scope needs the per-return support comparison.
+/// Both modes consume the same random draws and avoid state snapshots.
 pub fn sample_fixed_strength_degree(
     problem: FixedStrengthProblem,
     full_degree_out: Vec<u32>,
@@ -1274,7 +1306,7 @@ pub fn sample_fixed_strength_degree(
         full_degree_in,
         config,
         degree_config,
-        false,
+        trace::enabled(),
     )
     .map(|(network, _)| network)
 }
@@ -1307,6 +1339,28 @@ fn run_fixed_sk_pipeline(
     let degree = residualize_degree_target(&full_degree_out, &full_degree_in, &fixed_pairs)?;
     validate_degree_target(&residual, &degree)?;
     let e_res = degree.edge_count;
+    if let Some((net, stage)) = constant_count(&residual, Some(e_res), &config)? {
+        let network = merge_fixed_pairs(net, &fixed_pairs)?;
+        validate_fixed_sk_output(
+            &network,
+            residual.node_count(),
+            &full_strength_out,
+            &full_strength_in,
+            &full_degree_out,
+            &full_degree_in,
+            family,
+            residual.domain.self_loops_allowed(),
+        )?;
+        return Ok((
+            network,
+            FixedStrengthDegreeBench {
+                target_edges: e_res,
+                direct_init_time_s: stage.initialization_s,
+                mcmc_time_s: stage.sampling_s,
+                ..Default::default()
+            },
+        ));
+    }
 
     // ---- Extras-first direct exact-(s,k) construction (§45) ----
     // The production fixed-(s,k) path no longer runs the compressed
@@ -1389,6 +1443,19 @@ fn run_fixed_sk_pipeline(
     let mcmc_time_s = t0.elapsed().as_secs_f64();
     debug_assert_eq!(running_raw, 0, "sampling must end on the degree fiber");
 
+    if track_return_changes {
+        Stage {
+            kernel: "degree_trace",
+            proposals: trace_counters.trace_attempts,
+            accepted: trace_counters.different_state_returns,
+            support_changes: Some(trace_counters.support_changed_returns),
+            timeouts: trace_counters.timeouts,
+            initialization_s: direct_init_time_s,
+            sampling_s: mcmc_time_s,
+            ..Default::default()
+        }
+        .record();
+    }
     // ---- Final residual network + merge fixed pairs + full validation (§26) ----
     let residual_network = state.to_sampled_network();
     let network = merge_fixed_pairs(residual_network, &fixed_pairs)?;

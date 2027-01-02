@@ -233,6 +233,27 @@ fn _profile_joint(
     ))
 }
 
+/// Collect the kernels actually run, including reductions and Gibbs allocation.
+#[pyfunction]
+fn _trace_sample(py: Python<'_>, sample: &Bound<'_, PyAny>) -> PyResult<(PyObject, Vec<PyObject>)> {
+    let (result, stages) =
+        menobis_core::generation::microcanonical::trace::capture(|| sample.call0());
+    let mut trace = Vec::new();
+    for stage in stages {
+        let d = pyo3::types::PyDict::new(py);
+        d.set_item("kernel", stage.kernel)?;
+        d.set_item("proposals", stage.proposals)?;
+        d.set_item("accepted", stage.accepted)?;
+        d.set_item("held", stage.held)?;
+        d.set_item("timeouts", stage.timeouts)?;
+        d.set_item("support_changes", stage.support_changes)?;
+        d.set_item("initialization_s", stage.initialization_s)?;
+        d.set_item("sampling_s", stage.sampling_s)?;
+        trace.push(d.into_any().unbind());
+    }
+    Ok((result?.unbind(), trace))
+}
+
 /// Preserve every subproblem, including the scalar part of degree-events.
 #[pyfunction]
 fn _trace_fit(py: Python<'_>, fit: &Bound<'_, PyAny>) -> PyResult<(PyObject, Vec<PyObject>)> {
@@ -270,6 +291,7 @@ fn _trace_fit(py: Python<'_>, fit: &Bound<'_, PyAny>) -> PyResult<(PyObject, Vec
 fn _menobis(module: &Bound<'_, PyModule>) -> PyResult<()> {
     add_pyfunction!(module, rust_core_version)?;
     add_pyfunction!(module, _profile_joint)?;
+    add_pyfunction!(module, _trace_sample)?;
     add_pyfunction!(module, _trace_fit)?;
     add_pyfunction!(module, stats::directed_strengths)?;
     add_pyfunction!(module, stats::directed_degrees)?;

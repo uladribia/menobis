@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import is_dataclass, replace
-from functools import wraps
+from functools import partial, wraps
 from typing import TYPE_CHECKING, Any, ParamSpec, cast
 
 import numpy as np
@@ -21,7 +21,12 @@ from menobis.models.spec import (
 if TYPE_CHECKING:
     from menobis.data.frames import EdgeTable
     from menobis.filtering.types import FilterResult
-    from menobis.models.types import FitResult, SamplingResult, StrengthCostDiagnostics
+    from menobis.models.types import (
+        FitResult,
+        SamplingResult,
+        StrengthCostDiagnostics,
+        StrengthFit,
+    )
 
 from menobis.models.validation import (
     normalize_fixed_pairs as _normalize_fixed_pairs,
@@ -292,6 +297,36 @@ def sample_model(
     ).edges
 
 
+def _canonical_fit(
+    family: ModelFamily, constraint: Constraint, fit: FitResult | None
+) -> StrengthFit:
+    """Check canonical selectors before generic fitted-model settings."""
+    from menobis.models.types import StrengthFit
+
+    if family != ModelFamily.ME or constraint != Constraint.STRENGTH:
+        msg = "canonical supports only family=ME, constraint=STRENGTH"
+        raise UnsupportedModelCaseError(msg)
+    if fit is None:
+        msg = "canonical sampling requires a fit result"
+        raise ValueError(msg)
+    if not isinstance(fit, StrengthFit):
+        msg = (
+            "canonical strength sampling requires StrengthFit, got "
+            f"{type(fit).__name__}"
+        )
+        raise TypeError(msg)
+    if not fit.converged:
+        msg = "canonical sampling requires a converged strength fit"
+        raise ValueError(msg)
+    if fit.family != "poisson":
+        msg = (
+            "canonical sampling supports only the Poisson strength "
+            f"fit (family='poisson'), got {fit.family!r}"
+        )
+        raise UnsupportedModelCaseError(msg)
+    return fit
+
+
 def sample_model_detailed(
     *,
     ensemble: Ensemble = Ensemble.GRAND_CANONICAL,
@@ -331,8 +366,10 @@ def sample_model_detailed(
     exactness category, seed, and diagnostics.
     """
     from menobis.capabilities import SamplingExactness, capability
-    from menobis.models.types import SamplingDiagnostics, SamplingResult
+    from menobis.models.types import SamplingDiagnostics, SamplingResult, SamplingStage
 
+    if ensemble == Ensemble.CANONICAL:
+        _canonical_fit(family, constraint, fit)
     layers, self_loops = _settings(fit, family, constraint, layers, self_loops)
     if (
         ensemble == Ensemble.GRAND_CANONICAL
@@ -348,7 +385,8 @@ def sample_model_detailed(
         )
         raise UnsupportedModelCaseError(msg)
 
-    _result = route_model(
+    sample = partial(
+        route_model,
         Verb.SAMPLE,
         ensemble=ensemble,
         family=family,
@@ -381,6 +419,15 @@ def sample_model_detailed(
         confidence_multiplier=confidence_multiplier,
         batch_count=batch_count,
     )
+
+    stages: tuple[SamplingStage, ...] = ()
+    if ensemble is Ensemble.MICROCANONICAL:
+        from menobis import _menobis
+
+        _result, rows = _menobis._trace_sample(sample)
+        stages = tuple(SamplingStage(**cast("dict[str, Any]", row)) for row in rows)
+    else:
+        _result = sample()
 
     edges: EdgeTable
     sc_diagnostics: StrengthCostDiagnostics | None
@@ -452,6 +499,7 @@ def sample_model_detailed(
             method=method,
             exactness=exactness,
             iterations=sc_diagnostics.iterations,
+            total_steps=sc_diagnostics.proposals,
             accepted=sc_diagnostics.accepted,
             proposals=sc_diagnostics.proposals,
             gamma=sc_diagnostics.gamma,
@@ -464,7 +512,15 @@ def sample_model_detailed(
             converged=sc_diagnostics.converged,
         )
     else:
-        diagnostics = SamplingDiagnostics(method=method, exactness=exactness)
+        steps = sum(stage.proposals for stage in stages) if stages else None
+        diagnostics = SamplingDiagnostics(
+            method=method,
+            exactness=exactness,
+            stages=stages,
+            proposals=steps,
+            total_steps=steps,
+            accepted=sum(stage.accepted for stage in stages) if stages else None,
+        )
 
     return SamplingResult(
         edges=edges,
@@ -1303,27 +1359,7 @@ def _sample_model(
             )
             raise UnsupportedModelCaseError(msg)
         case Ensemble.CANONICAL:
-            if family != ModelFamily.ME or constraint != Constraint.STRENGTH:
-                msg = "canonical supports only family=ME, constraint=STRENGTH"
-                raise UnsupportedModelCaseError(msg)
-            if fit is None:
-                msg = "canonical sampling requires a fit result"
-                raise ValueError(msg)
-            if not isinstance(fit, StrengthFit):
-                msg = (
-                    "canonical strength sampling requires StrengthFit, got "
-                    f"{type(fit).__name__}"
-                )
-                raise TypeError(msg)
-            if not fit.converged:
-                msg = "canonical sampling requires a converged strength fit"
-                raise ValueError(msg)
-            if fit.family != "poisson":
-                msg = (
-                    "canonical sampling supports only the Poisson strength "
-                    f"fit (family='poisson'), got {fit.family!r}"
-                )
-                raise UnsupportedModelCaseError(msg)
+            fit = _canonical_fit(family, constraint, fit)
             if total_events is None:
                 msg = "canonical sampling requires total_events"
                 raise ValueError(msg)

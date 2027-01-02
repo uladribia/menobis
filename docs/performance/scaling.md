@@ -21,11 +21,11 @@ number of [effective samples](mcmc-diagnostics.md#effective-sample-size).
 | Canonical ME, strengths | \(O(N+RN)\) work for \(R\) rows with positive sampled totals. Active rows scan the destination weights without per-row scratch allocations (2026-12). |
 | Microcanonical \((E,T)\) | Without fixed pairs, support selection uses \(O(E)\) space and sorts the chosen indices. General allocation makes `burn_in + thinning` sweeps of \(E\) pair updates each (public defaults 50/10; direct branches skip the chain). |
 | Microcanonical \((E,T)\) with fixed pairs | Rust normalizes once, samples the residual over the excluded domain with sparse rank draws and merges with collision rejection — no \(O(N^2)\) Python enumeration. |
-| Microcanonical \((k,T)\) | Greedy initialization scans candidate destinations. Each support sweep proposes one mixture draw (1/20 hold, 1/20 alternating cycle, 18/20 switch), resolved once per chain. |
+| Microcanonical \((k,T)\) | Sort sources once. On the deterministic pass, scan candidate destinations and sort only the selected prefix. Each sweep attempts one move per working edge (at least one). |
 | Microcanonical \(s\) | Sparse state uses \(O(N+E)\) space for a complete domain. The [sweep length](mcmc-diagnostics.md#sweep-length) is \(\max(1,2N,\min(T,A))\), resolved once per chain. |
 | Microcanonical \(s\) and cost | Repeated sweeps to estimate mean cost at different multipliers, followed by final sampling. |
 | Microcanonical \((s,E)\) | Each sweep makes \(\max(E,2N,1)\) outer proposals by default. Each bridge allows up to 16 auxiliary steps. |
-| Microcanonical \((s,k)\) | A trace copies and sorts the occupied cells at the start and again on return. For \(E\ge 2N\) this adds up to \(O(E^2\log E)\) sorting work per sweep. |
+| Microcanonical \((s,k)\) | Each sweep attempts \(\max(E,2N,1)\) returns. Diagnostics compare cells touched in the excursion log. [Constant counts](../guide/microcanonical.md#when-strengths-determine-degrees) reduce to binary support sampling. |
 | Node statistics | Single pass over occupied pairs plus node arrays, \(O(N+E)\). |
 
 These are work or storage estimates for the stages named above.
@@ -69,6 +69,10 @@ legacy label "sparse"/"dense" appears in benchmark tables, these parameters
 are what it means.
 
 ## Empirical wall times
+
+The following measurements predate the current initialization and trace
+implementation. Use the [micro benchmark](../cli/benchmarks.md) to time
+the current version.
 
 The [fixed-strength and degree benchmark](../decisions/microcanonical-fixed-sk-performance.md)
 measured a single release run per size on Linux. It used ME without

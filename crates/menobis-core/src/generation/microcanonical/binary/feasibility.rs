@@ -3,30 +3,9 @@
 //! MENoBiS models directed graphs: every pair \((i,j)\) is an ordered pair,
 //! and degree constraints come as separate out- and in-degree vectors.
 //!
-//! # Graphicality
-//!
-//! We use the **Fulkerson–Chen–Anstee** theorem (equivalently the bipartite
-//! Gale–Ryser theorem for 0–1 matrices) to check whether a pair of out- and
-//! in-degree sequences can be realized as a simple directed graph without
-//! self-loops.
-//!
-//! A necessary and sufficient condition for a simple directed graph
-//! (no parallel arcs, no self-loops) with out-degrees \(d^+_i\) and
-//! in-degrees \(d^-_i\) is:
-//!
-//! 1. \(\sum_i d^+_i = \sum_i d^-_i\).
-//! 2. For every subset \(S \subseteq \{1,\dots,N\}\):
-//!
-//!    \[
-//!    \sum_{i\in S} d^+_i \le
-//!    \sum_{j=1}^N \min(d^-_j, |S|) - \max_{j\notin S}(0, d^-_j - (N - |S|))
-//!    \]
-//!
-//!    (simplified: \(\sum_{i\in S} d^+_i \le \sum_{j=1}^N \min(d^-_j, |S|)\)).
-//!
-//! In practice we implement the constructive greedy test (sufficient for our
-//! generator) rather than the full subset enumeration, since the constructor
-//! itself will detect failure for non-graphical sequences.
+//! A constructed support proves graphicality. Greedy failure by itself
+//! does not prove infeasibility. Sampling constructs the support directly
+//! on the working domain, which may exclude frozen pairs.
 
 use super::domain::SupportDomain;
 use super::errors::FixedKTError;
@@ -52,6 +31,21 @@ impl DirectedDegreeSequence {
     /// - no out-degree or in-degree exceeds N-1 (loopless constraint)
     /// - the sequence pair is graphical (constructive check)
     pub fn new(
+        out_degrees: Vec<u32>,
+        in_degrees: Vec<u32>,
+        self_loops: bool,
+    ) -> Result<Self, FixedKTError> {
+        let seq = Self::check_margins(out_degrees, in_degrees, self_loops)?;
+        if seq.edge_count != 0 {
+            check_directed_graphicality(&seq.out_degrees, &seq.in_degrees, self_loops)
+                .map_err(FixedKTError::InvalidResidual)?;
+        }
+        Ok(seq)
+    }
+
+    /// The sampler itself supplies the constructive check. Avoid building
+    /// and discarding an unrestricted witness before the actual draw.
+    pub(super) fn check_margins(
         out_degrees: Vec<u32>,
         in_degrees: Vec<u32>,
         self_loops: bool,
@@ -99,35 +93,6 @@ impl DirectedDegreeSequence {
                     "in_degree[{i}] = {d} exceeds max allowed {max_allowed}"
                 )));
             }
-        }
-
-        // Quick check: degree sum zero consistency
-        if edge_count == 0 {
-            // All degrees must be zero
-            let all_zero =
-                out_degrees.iter().all(|&d| d == 0) && in_degrees.iter().all(|&d| d == 0);
-            if !all_zero {
-                return Err(FixedKTError::InvalidResidual(
-                    "zero edge count but non-zero degrees".into(),
-                ));
-            }
-            return Ok(Self {
-                out_degrees,
-                in_degrees,
-                edge_count: 0,
-                max_out_degree: 0,
-                max_in_degree: 0,
-            });
-        }
-
-        // Constructive graphicality check: attempt to build a support.
-        // If the greedy constructor can build one, the sequence is graphical.
-        // (This is sufficient — if it fails, the sequence may still be
-        // graphical via a different construction, but we treat it as
-        // infeasible for this implementation.)
-        match check_directed_graphicality(&out_degrees, &in_degrees, self_loops) {
-            Ok(()) => {}
-            Err(e) => return Err(FixedKTError::InvalidResidual(e)),
         }
 
         Ok(Self {

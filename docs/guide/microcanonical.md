@@ -119,11 +119,19 @@ for nodes, side in [(with_degrees.source, "out"), (with_degrees.target, "in")]:
     np.testing.assert_array_equal(k, degrees[f"degree_{side}"])
 ```
 
-!!! warning "Before drawing conclusions"
-    The default sweep length can bias `STRENGTH` and `STRENGTH_COST`.
-    Directed switches and capped excursions can leave feasible states
-    unreachable. Avoid `DEGREE_EVENTS` with [fixed pairs](fixed-pairs.md).
-    See [MCMC diagnostics](../performance/mcmc-diagnostics.md) for examples.
+### When strengths determine degrees
+
+Remove the frozen entries first. If \(T=E\) on the remaining pairs, every
+occupied pair carries one event. For B with \(T=ME\), each carries \(M\).
+In either case \(t_{ij}=r a_{ij}\), with \(r=1\) or \(M\), and the degrees
+are \(k_i=s_i/r\). The weight of a support is then \(d_F(r)^E\), the same
+for every feasible support. With B(1), strengths alone suffice.
+
+These cases use the same binary chain as degree-events. On three nodes
+with unit margins and no loops, a two-edge switch cannot reverse the
+triangle. An alternating cycle can. The reduction is exact, but a finite
+chain still needs [mixing checks](../performance/mcmc-diagnostics.md).
+A cost term generally gives the two orientations different weights.
 
 ## Fix strengths and match cost in expectation
 

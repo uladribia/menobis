@@ -83,8 +83,10 @@ uv run python -m benchmarks micro --nodes 500,1000 --families me,b,w \
 ```
 
 Runs the complete microcanonical constraint suite. Reports wall/CPU time,
-memory, and constraint recovery precision. Does not fit — derives constraints
-from the PA-geographic generator and samples directly.
+memory and recovery of hard constraints. JSON rows include `mcmc_stages`
+with [per-kernel measurements](../performance/mcmc-diagnostics.md#what-python-reports).
+For strength-cost the check uses convergence of the estimated mean.
+The cost of a single realization can fluctuate.
 
 Flags: `--constraints` (comma-separated: edges-events, degree-events,
 strength, strength-degree, strength-cost, strength-edges), `--known-pairs`,

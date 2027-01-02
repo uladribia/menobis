@@ -141,10 +141,21 @@ pub fn allocate_fixed_total_with_rng(
     }
 
     // General case: positive-pair Gibbs chain on the balanced start.
+    let start = std::time::Instant::now();
     let occ = initialize_balanced(family, e, t, rng)?;
     let mut chain = FixedTotalChain::new(FixedTotalState::new(occ), family, config.clone());
+    let init = start.elapsed().as_secs_f64();
+    let start = std::time::Instant::now();
     chain.burn_in(rng);
-    Ok((chain.sample(rng), AllocationMethod::Gibbs))
+    let sample = chain.sample(rng);
+    crate::generation::microcanonical::trace::Stage::chain(
+        "pair_gibbs",
+        &chain.counters,
+        init,
+        start.elapsed().as_secs_f64(),
+    )
+    .record();
+    Ok((sample, AllocationMethod::Gibbs))
 }
 
 /// One-shot fixed-total sampling returning only the occupation vector
