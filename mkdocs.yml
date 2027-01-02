@@ -23,6 +23,7 @@ nav:
 
   - User guide:
       - Fit and sample: guide/fit-and-sample.md
+      - Grand-canonical fitting: guide/grandcanonical.md
       - Ensemble statistics: guide/ensemble-statistics.md
       - Filter node pairs: guide/filter-network.md
       - Spatial costs: guide/spatial-costs.md
@@ -33,7 +34,7 @@ nav:
       - Notation: science/notation.md
       - Event families ME, B, W: science/event-families.md
       - Constraints: science/constraints.md
-      - Grand-canonical fitting: decisions/joint-grandcanonical.md
+      - Newton-CG: decisions/joint-grandcanonical.md
       - Binomial boundaries: decisions/binomial-boundaries.md
       - Ensembles: science/ensembles.md
       - Ensemble equivalence: science/ensemble-equivalence.md

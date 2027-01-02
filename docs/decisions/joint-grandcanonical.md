@@ -102,5 +102,5 @@ The Rust modules `b_lbfgs`, `me_lbfgs` and `w_lbfgs` and the unused
 points in `fitting` and the W routines in `w_newton`. Python callers
 continue to use `fit_model`.
 
-See [fit diagnostics](../guide/fit-and-sample.md) and
+See [fit diagnostics](../guide/grandcanonical.md#if-the-fit-fails) and
 [benchmark protocol](../performance/benchmarks.md).
