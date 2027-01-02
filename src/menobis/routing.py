@@ -102,9 +102,23 @@ def fit_model(
         if ensemble != Ensemble.GRAND_CANONICAL:
             raise UnsupportedModelCaseError("partial fitting requires grandcanonical")
         return _fit_compact(
-            family, constraint, layers, self_loops, tolerance, max_iterations,
-            strength_out, strength_in, degree_out, degree_in, target_edges,
-            target_cost, coord_x, coord_y, known_source, known_target, known_occnum,
+            family,
+            constraint,
+            layers,
+            self_loops,
+            tolerance,
+            max_iterations,
+            strength_out,
+            strength_in,
+            degree_out,
+            degree_in,
+            target_edges,
+            target_cost,
+            coord_x,
+            coord_y,
+            known_source,
+            known_target,
+            known_occnum,
         )
     return cast(
         "FitResult",
@@ -248,8 +262,10 @@ def sample_model_detailed(
     from menobis.models.types import SamplingDiagnostics, SamplingResult
 
     layers, self_loops = _settings(fit, family, constraint, layers, self_loops)
-    if ensemble == Ensemble.GRAND_CANONICAL and fit is not None and any(
-        item is not None for item in (known_source, known_target, known_occnum)
+    if (
+        ensemble == Ensemble.GRAND_CANONICAL
+        and fit is not None
+        and any(item is not None for item in (known_source, known_target, known_occnum))
     ):
         raise ValueError("fixed pairs must be supplied during fitting")
     cap = capability(Verb.SAMPLE, ensemble, family, constraint)
@@ -419,15 +435,23 @@ def filter_model(
 
 
 def _settings(
-    fit: FitResult | None, family: ModelFamily, constraint: Constraint,
-    layers: int | None, loops: bool | None,
+    fit: FitResult | None,
+    family: ModelFamily,
+    constraint: Constraint,
+    layers: int | None,
+    loops: bool | None,
 ) -> tuple[int, bool]:
     """Distinguish an omitted setting from an explicit contradiction."""
     if fit is None:
         return (1 if layers is None else layers, True if loops is None else loops)
     from menobis.models.types import (
-        DegreeEventsFit, EdgesEventsFit, PartialFitResult, StrengthCostFit,
-        StrengthDegreeFit, StrengthEdgesFit, StrengthFit,
+        DegreeEventsFit,
+        EdgesEventsFit,
+        PartialFitResult,
+        StrengthCostFit,
+        StrengthDegreeFit,
+        StrengthEdgesFit,
+        StrengthFit,
     )
 
     expected = {
@@ -546,13 +570,24 @@ def _fit_model(
             raise UnsupportedModelCaseError(msg)
 
     variant = _fit_variant(family, layers)
-    if ensemble == Ensemble.GRAND_CANONICAL and constraint in (
-        Constraint.STRENGTH_DEGREE, Constraint.STRENGTH_EDGES,
-    ) and strength_out is not None and strength_in is not None:
+    if (
+        ensemble == Ensemble.GRAND_CANONICAL
+        and constraint
+        in (
+            Constraint.STRENGTH_DEGREE,
+            Constraint.STRENGTH_EDGES,
+        )
+        and strength_out is not None
+        and strength_in is not None
+    ):
         so = np.asarray(strength_out, dtype=float)
         si = np.asarray(strength_in, dtype=float)
         face = False
-        if constraint == Constraint.STRENGTH_DEGREE and degree_out is not None and degree_in is not None:
+        if (
+            constraint == Constraint.STRENGTH_DEGREE
+            and degree_out is not None
+            and degree_in is not None
+        ):
             ko = np.asarray(degree_out, dtype=float)
             ki = np.asarray(degree_in, dtype=float)
             fitting._validate_strength_degree_constraints(so, si, ko, ki)
@@ -560,7 +595,9 @@ def _fit_model(
                 if np.any((degree == 0) & (margin > 0)) or np.any(
                     degree > len(so) - int(not self_loops)
                 ):
-                    raise ValueError("infeasible degree or positive strength at zero degree")
+                    raise ValueError(
+                        "infeasible degree or positive strength at zero degree"
+                    )
                 face |= bool(np.any(margin == degree))
                 if family == ModelFamily.B:
                     if np.any(margin > layers * degree):
@@ -574,8 +611,17 @@ def _fit_model(
                 face |= bool(so.sum() == layers * target_edges)
         if face:
             return _fit_compact(
-                family, constraint, layers, self_loops, tolerance, max_iterations,
-                so, si, degree_out, degree_in, target_edges,
+                family,
+                constraint,
+                layers,
+                self_loops,
+                tolerance,
+                max_iterations,
+                so,
+                si,
+                degree_out,
+                degree_in,
+                target_edges,
             )
     dispatch: dict[tuple[Constraint, str], Callable[..., FitResult]] = {
         (Constraint.STRENGTH, "poisson"): fitting._fit_strength_poisson,
@@ -1494,8 +1540,11 @@ def _filter_model(
             options,
         )
         (up, low, expected, occ), absent = (
-            compact.filter(*args) if compact is not None
-            else _menobis.filter_boundary(_boundary_params(fit, family, constraint), *args)
+            compact.filter(*args)
+            if compact is not None
+            else _menobis.filter_boundary(
+                _boundary_params(fit, family, constraint), *args
+            )
         )
         return _classify(
             edges,
@@ -1509,7 +1558,8 @@ def _filter_model(
             correction=cast(Correction, correction),
         )
     if variant in ("binomial", "negative_binomial") and constraint not in (
-        Constraint.EDGES_EVENTS, Constraint.DEGREE_EVENTS,
+        Constraint.EDGES_EVENTS,
+        Constraint.DEGREE_EVENTS,
     ):
         kwargs["layers"] = layers
     dispatch: dict[tuple[Constraint, str], Callable[..., FilterResult]] = {
@@ -1629,7 +1679,9 @@ def _fit_compact(
     )
 
     if constraint in (Constraint.DEGREE_EVENTS, Constraint.EDGES_EVENTS):
-        raise UnsupportedModelCaseError("partial fitting not supported for this constraint")
+        raise UnsupportedModelCaseError(
+            "partial fitting not supported for this constraint"
+        )
     if strength_out is None or strength_in is None:
         raise ValueError("partial fitting requires strength_out and strength_in")
     variant = _fit_variant(family, layers)
@@ -1638,23 +1690,37 @@ def _fit_compact(
     if so.ndim != 1 or si.ndim != 1:
         raise ValueError("expected one-dimensional strengths")
     fixed: list[tuple[int, int, int]] = []
-    if known_source is not None and known_target is not None and known_occnum is not None:
+    if (
+        known_source is not None
+        and known_target is not None
+        and known_occnum is not None
+    ):
         for array in (known_source, known_target, known_occnum):
             values = np.asarray(array)
-            if (values.ndim != 1 or not np.isfinite(values).all()
-                    or np.any(values < 0) or np.any(values != np.floor(values))):
+            if (
+                values.ndim != 1
+                or not np.isfinite(values).all()
+                or np.any(values < 0)
+                or np.any(values != np.floor(values))
+            ):
                 raise ValueError("fixed pairs require nonnegative integer values")
         if family == ModelFamily.B and np.any(np.asarray(known_occnum) > layers):
             raise ValueError(f"B fixed occupation exceeds layer capacity M={layers}")
-        fixed = list(zip(
-            map(int, known_source), map(int, known_target), map(int, known_occnum),
-            strict=True,
-        ))
+        fixed = list(
+            zip(
+                map(int, known_source),
+                map(int, known_target),
+                map(int, known_occnum),
+                strict=True,
+            )
+        )
     degrees = []
     coords = None
     if constraint == Constraint.STRENGTH_DEGREE:
         if degree_out is None or degree_in is None:
-            raise ValueError("partial strength-degree requires degree_out and degree_in")
+            raise ValueError(
+                "partial strength-degree requires degree_out and degree_in"
+            )
         ko, ki = np.asarray(degree_out, float), np.asarray(degree_in, float)
         _validate_balanced_sequences(ko, ki, name="degree")
         if ko.shape != so.shape or ki.shape != si.shape:
@@ -1664,31 +1730,57 @@ def _fit_compact(
         raise ValueError("partial strength-edges requires target_edges")
     if constraint == Constraint.STRENGTH_COST:
         if coord_x is None or coord_y is None or target_cost is None:
-            raise ValueError("partial strength-cost requires coord_x, coord_y, target_cost")
-        coords = (np.asarray(coord_x, float).tolist(), np.asarray(coord_y, float).tolist())
+            raise ValueError(
+                "partial strength-cost requires coord_x, coord_y, target_cost"
+            )
+        coords = (
+            np.asarray(coord_x, float).tolist(),
+            np.asarray(coord_y, float).tolist(),
+        )
     native = _menobis.fit_compact(
-        variant, layers, np.concatenate((so, si)).tolist(), degrees, fixed,
-        self_loops, tolerance, max_iterations,
+        variant,
+        layers,
+        np.concatenate((so, si)).tolist(),
+        degrees,
+        fixed,
+        self_loops,
+        tolerance,
+        max_iterations,
         target_edges if constraint == Constraint.STRENGTH_EDGES else None,
-        target_cost if constraint == Constraint.STRENGTH_COST else None, coords,
+        target_cost if constraint == Constraint.STRENGTH_COST else None,
+        coords,
     )
     x, y, z, w, lam, gamma, weight, limits, order, ok, iters = native.parameters()
     if not ok:
-        warnings.warn(f"{constraint} did not converge after {iters} iterations", stacklevel=3)
+        warnings.warn(
+            f"{constraint} did not converge after {iters} iterations", stacklevel=3
+        )
     status = "boundary" if weight or any(limits) or order else "solved"
     if not ok:
         status = "budget" if iters >= max_iterations else "inaccurate"
-    common: dict[str, Any] = dict(
-        x=np.asarray(x), y=np.asarray(y), family=variant, self_loops=self_loops,
-        layers=None if family == ModelFamily.ME else layers, converged=ok,
-        iterations=iters, diagnostics=OptimizationDiagnostics(ok, status, iters),
-        boundary=tuple(order), limits=tuple(limits), constant_weight=weight,
-        _compact=native,
-    )
+    common: dict[str, Any] = {
+        "x": np.asarray(x),
+        "y": np.asarray(y),
+        "family": variant,
+        "self_loops": self_loops,
+        "layers": None if family == ModelFamily.ME else layers,
+        "converged": ok,
+        "iterations": iters,
+        "diagnostics": OptimizationDiagnostics(ok, status, iters),
+        "boundary": tuple(order),
+        "limits": tuple(limits),
+        "constant_weight": weight,
+        "_compact": native,
+    }
     if known_source is not None:
         return PartialFitResult(
-            **common, constraint=constraint.value, fixed=tuple(fixed),
-            z=np.asarray(z), w=np.asarray(w), lam=lam, gamma=gamma,
+            **common,
+            constraint=constraint.value,
+            fixed=tuple(fixed),
+            z=np.asarray(z),
+            w=np.asarray(w),
+            lam=lam,
+            gamma=gamma,
         )
     node = np.arange(len(so), dtype=np.uint64)
     if constraint == Constraint.STRENGTH_EDGES:

@@ -337,8 +337,8 @@ class PartialFitResult(FitResult):
     y: NDArray[np.float64] | None = None
     z: NDArray[np.float64] | None = None
     w: NDArray[np.float64] | None = None
-    gamma: float = 0.
-    lam: float = 0.
+    gamma: float = 0.0
+    lam: float = 0.0
     layers: int | None = None
     fixed: tuple[tuple[int, int, int], ...] = ()
     boundary: tuple[tuple[int, float], ...] = ()
@@ -360,7 +360,9 @@ class PartialFitResult(FitResult):
             table = self._table
             selected = (table.source >= start) & (table.source < end)
             return ProbabilityTable(
-                table.source[selected], table.target[selected], table.probability[selected]
+                table.source[selected],
+                table.target[selected],
+                table.probability[selected],
             )
         src, dst, values = self._compact.intensities(start, end)
         return ProbabilityTable(

@@ -113,10 +113,7 @@ impl<'a> StrengthTarget<'a> {
     pub fn delta_log_weight_batch(&self, changes: &[(u64, u64, OccNum, OccNum)]) -> Option<f64> {
         let mut total = 0.0;
         for &(src, tgt, old, new) in changes {
-            match self.delta_log_weight(src, tgt, old, new) {
-                Some(d) => total += d,
-                None => return None,
-            }
+            total += self.delta_log_weight(src, tgt, old, new)?;
         }
         Some(total)
     }
