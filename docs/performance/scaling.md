@@ -15,7 +15,9 @@ number of [effective samples](mcmc-diagnostics.md#effective-sample-size).
 
 | Route or operation | Main cost in the current implementation |
 |---|---|
-| Grand-canonical sampling over all pairs | \(O(N^2)\) pair visits per draw. All-pairs fitting with \(I\) full passes takes \(O(IN^2)\). The ME strength fit with loops has an \(O(N)\) closed form. |
+| Grand-canonical sampling over all pairs | \(O(N^2)\) pair visits per draw. |
+| Grand-canonical [Newton-CG fitting](../decisions/joint-grandcanonical.md) | Each full pair scan costs \(O(N^2)\). Count evaluations, Hessian-vector products and line-search trials across all steps. See [measurements at 1,000 nodes](grandcanonical-n1000.md). |
+| ME strength only | With loops and no exclusions the closed form costs \(O(N)\). With a sparse mask of \(K\) excluded pairs, a Hessian-vector product costs \(O(N+K)\). |
 | Canonical ME, strengths | \(O(N+RN)\) work for \(R\) rows with positive sampled totals. Active rows scan the destination weights without per-row scratch allocations (2026-12). |
 | Microcanonical \((E,T)\) | Without fixed pairs, support selection uses \(O(E)\) space and sorts the chosen indices. General allocation makes `burn_in + thinning` sweeps of \(E\) pair updates each (public defaults 50/10; direct branches skip the chain). |
 | Microcanonical \((E,T)\) with fixed pairs | Rust normalizes once, samples the residual over the excluded domain with sparse rank draws and merges with collision rejection — no \(O(N^2)\) Python enumeration. |

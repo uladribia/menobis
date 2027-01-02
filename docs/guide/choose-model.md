@@ -102,8 +102,8 @@ See [Ensembles](../science/ensembles.md).
 
 Constraints interact with the statistics you compare:
 
-- if you study the degree, a degree constraint makes the degree trivial by
-  construction;
+- if you study the degree, a hard degree constraint fixes it in every draw.
+  A grand-canonical constraint fixes only its expectation;
 - if you study \(Y_2\) (strength concentration), strength constraints do
   not automatically fix it;
 - support metrics (\(E\), degree, binary clustering, support motifs) react
@@ -113,8 +113,12 @@ Constraints interact with the statistics you compare:
 ## Step 5 — Check computational feasibility
 
 See [Practical scaling](../performance/scaling.md) for the cost of each
-route. In particular, fixed strengths plus degrees can spend most of
-their runtime in the trace and strength plus cost repeats a gamma search.
+route. For grand-canonical strengths and cost, [Newton-CG](../decisions/joint-grandcanonical.md)
+fits the strength multipliers and a signed cost multiplier jointly.
+
+For microcanonical sampling, fixed strengths plus degrees can spend most
+of their runtime in the trace. With hard strengths and expected cost,
+each call repeats a stochastic search for the cost multiplier.
 Use [MCMC diagnostics](../performance/mcmc-diagnostics.md) to check
 whether the sampler can explore your feasible set.
 

@@ -47,7 +47,8 @@ Key keywords shared across verbs:
   `coord_x`, `coord_y` for cost);
 - fixed pairs: `known_source`, `known_target`, `known_occnum`
   (see [Fixed / known pairs](../guide/fixed-pairs.md));
-- common: `layers` (B/W), `self_loops`, `seed`;
+- common: `layers` (B/W), `self_loops`;
+- sampling: `seed`;
 - MCMC: `burn_in_sweeps`, `sweeps_per_sample`;
 - filtering: `alpha`, `tail`, `correction`, `detect_absent`.
 
@@ -63,12 +64,18 @@ fit = fit_model(
 )
 if not fit.converged:
     raise RuntimeError(fit.status)
+if fit.diagnostics is not None:
+    for stage in fit.diagnostics.newton:
+        print(stage.termination, stage.steps, stage.residual)
 ```
 
-Fit results are typed (`StrengthFit`, `StrengthCostFit`, `StrengthEdgesFit`,
+Fit results are typed (`StrengthFit`, `DegreeFit`, `StrengthCostFit`, `StrengthEdgesFit`,
 `StrengthDegreeFit`, `DegreeEventsFit`, `EdgesEventsFit`,
 `PartialFitResult`); each exposes `converged`, `status`, `self_loops`, and
-family-specific multipliers.
+family-specific multipliers. With `fit_model`, the optional
+[Newton diagnostics](../decisions/joint-grandcanonical.md) describe each
+numerical stage. Check `min_curvature` for curvature and `min_domain_margin`
+for the W domain when available. An analytic fit can have an empty trace.
 
 ## Sample
 
