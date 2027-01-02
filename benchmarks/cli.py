@@ -124,6 +124,7 @@ class BenchmarkRow:
     repair_steps: int = 0
     repair_restarts: int = 0
     occupied_pairs: int = 0
+    mcmc_stages: tuple[dict[str, Any], ...] = ()
     mcmc_proposals: int = 0
     mcmc_accepted: int = 0
     mcmc_held: int = 0
@@ -889,7 +890,7 @@ def micro_command(
 
     For each family, regime, known-pair fraction, and constraint, derives
     feasible constraints from a synthetic PA-geographic network and samples
-    the microcanonical model directly (no fitting).
+    the microcanonical model, including gamma calibration for strength-cost.
     """
     constraint_list = tuple(_parse_tokens(constraints, CONSTRAINTS, "constraint"))
     rows: list[BenchmarkRow] = []
@@ -998,6 +999,8 @@ def micro_command(
                                     "target_edges": _e,
                                     "self_loops": _sl,
                                     "seed": _seed,
+                                    "burn_in_sweeps": _burn_in,
+                                    "sweeps_per_sample": _sample_sweeps,
                                 }
                                 if _family in ("b", "w"):
                                     kwargs["layers"] = _layers
@@ -1113,15 +1116,11 @@ def micro_command(
                                     kwargs["known_source"] = _known[0]
                                     kwargs["known_target"] = _known[1]
                                     kwargs["known_occnum"] = _known[2]
-                            if _constraint == "strength-cost":
-                                # Use the detailed route to capture gamma-fit
-                                # diagnostics.
-                                detailed = sample_model_detailed(**kwargs)
-                                return detailed.edges, detailed.diagnostics
-                            return sample_model(**kwargs), None
+                            detailed = sample_model_detailed(**kwargs)
+                            return detailed.edges, detailed.diagnostics
 
                         try:
-                            (sample, sc_diag), m = _measure(
+                            (sample, diag), m = _measure(
                                 _sample_micro, track_memory=not no_memory
                             )
                         except Exception as exc:  # noqa: BLE001 - benchmark reports failures
@@ -1147,95 +1146,26 @@ def micro_command(
                             typer.echo(f"ERROR {family}/{regime}: {exc}", err=True)
                             continue
 
-                        ok = (
-                            sample.num_edges == e_total
-                            and sample.total_events == t_total
-                        )
-                        if constraint == "degree-events":
-                            # Verify exact out/in degree recovery
-                            out_s = np.zeros(node_count, dtype=np.uint64)
-                            in_s = np.zeros(node_count, dtype=np.uint64)
-                            for s, t in zip(sample.source, sample.target, strict=True):
-                                out_s[int(s)] += 1
-                                in_s[int(t)] += 1
-                            ok = ok and bool(
-                                (out_s == out_deg).all() and (in_s == in_deg).all()
-                            )
-                        if constraint == "strength-degree":
-                            # Fixed-(s,k): exact strengths AND exact degrees.
-                            out_s = np.zeros(node_count, dtype=np.uint64)
-                            in_s = np.zeros(node_count, dtype=np.uint64)
-                            for s, t, w in zip(
-                                sample.source,
-                                sample.target,
-                                sample.occ_num,
-                                strict=True,
-                            ):
-                                out_s[int(s)] += int(w)
-                                in_s[int(t)] += int(w)
-                            ok = ok and bool(
-                                (out_s == out_str).all() and (in_s == in_str).all()
-                            )
-                            out_k = np.zeros(node_count, dtype=np.uint64)
-                            in_k = np.zeros(node_count, dtype=np.uint64)
-                            for s, t in zip(sample.source, sample.target, strict=True):
-                                out_k[int(s)] += 1
-                                in_k[int(t)] += 1
-                            ok = ok and bool(
-                                (out_k == out_deg).all() and (in_k == in_deg).all()
-                            )
-                        if constraint == "strength-edges":
-                            out_s = np.zeros(node_count, dtype=np.uint64)
-                            in_s = np.zeros(node_count, dtype=np.uint64)
-                            for s, t, w in zip(
-                                sample.source,
-                                sample.target,
-                                sample.occ_num,
-                                strict=True,
-                            ):
-                                out_s[int(s)] += int(w)
-                                in_s[int(t)] += int(w)
-                            ok = (
-                                sample.num_edges == e_total
-                                and sample.total_events == t_total
-                                and bool((out_s == out_str).all())
-                                and bool((in_s == in_str).all())
-                            )
-                        if constraint in ("strength", "strength-cost"):
-                            # Strength case: edge count is not fixed; only total
-                            # occupation (T = sum of strengths) and the exact
-                            # out/in strength sequences are constrained.
-                            out_s = np.zeros(node_count, dtype=np.uint64)
-                            in_s = np.zeros(node_count, dtype=np.uint64)
-                            for s, t, w in zip(
-                                sample.source,
-                                sample.target,
-                                sample.occ_num,
-                                strict=True,
-                            ):
-                                out_s[int(s)] += int(w)
-                                in_s[int(t)] += int(w)
-                            ok = sample.total_events == t_total and bool(
-                                (out_s == out_str).all() and (in_s == in_str).all()
-                            )
-                            if constraint == "strength-cost":
-                                # Report sampled cost vs target.  Cost of an edge
-                                # is the Euclidean distance between its endpoints.
-                                src_idx = sample.source.astype(np.int64)
-                                tgt_idx = sample.target.astype(np.int64)
-                                sampled_cost = float(
-                                    np.sum(
-                                        sample.occ_num.astype(np.float64)
-                                        * np.hypot(
-                                            net.x[src_idx] - net.x[tgt_idx],
-                                            net.y[src_idx] - net.y[tgt_idx],
-                                        )
-                                    )
+                        ok = sample.total_events == t_total
+                        if constraint not in ("strength", "strength-cost"):
+                            ok &= sample.num_edges == e_total
+                        for nodes, degrees, strengths in (
+                            (sample.source, out_deg, out_str),
+                            (sample.target, in_deg, in_str),
+                        ):
+                            if constraint in ("degree-events", "strength-degree"):
+                                counts = np.bincount(
+                                    nodes.astype(np.intp), minlength=node_count
                                 )
-                                ok = ok and bool(
-                                    abs(sampled_cost - total_cost)
-                                    <= 5.0 * fit_cost_tolerance * max(total_cost, 1.0)
-                                )
+                                ok &= np.array_equal(counts, degrees)
+                            if constraint.startswith("strength"):
+                                sums = np.zeros_like(strengths)
+                                np.add.at(sums, nodes, sample.occ_num)
+                                ok &= np.array_equal(sums, strengths)
+                        if constraint == "strength-cost":
+                            # Only the mean is constrained. A single realization
+                            # can fluctuate even with a perfectly fitted gamma.
+                            ok &= diag.converged is True
                         row_kwargs: dict[str, Any] = {
                             "stage": "microcanonical-sample",
                             "node_count": node_count,
@@ -1256,29 +1186,41 @@ def micro_command(
                                 f"layers={layers}"
                             ),
                         }
-                        if sc_diag is not None:
+                        stages = diag.stages
+                        row_kwargs.update(
+                            mcmc_stages=tuple(asdict(stage) for stage in stages),
+                            mcmc_proposals=diag.proposals or 0,
+                            mcmc_accepted=diag.accepted or 0,
+                            mcmc_held=sum(stage.held or 0 for stage in stages),
+                            construction_time_s=sum(
+                                stage.initialization_s for stage in stages
+                            ),
+                            mcmc_time_s=sum(stage.sampling_s for stage in stages),
+                        )
+                        if diag.gamma is not None:
                             row_kwargs.update(
                                 {
-                                    "gamma": sc_diag.gamma,
-                                    "expected_cost": sc_diag.expected_cost,
-                                    "expected_cost_se": sc_diag.expected_cost_standard_error,
-                                    "observed_cost": sc_diag.observed_cost,
-                                    "cost_err": sc_diag.cost_residual,
-                                    "gamma_converged": sc_diag.converged,
-                                    "gamma_iterations": sc_diag.iterations,
+                                    "gamma": diag.gamma,
+                                    "expected_cost": diag.expected_cost,
+                                    "expected_cost_se": diag.expected_cost_standard_error,
+                                    "observed_cost": diag.observed_cost,
+                                    "cost_err": diag.cost_residual,
+                                    "gamma_converged": diag.converged,
+                                    "gamma_iterations": diag.iterations,
                                 }
                             )
                             row_kwargs["message"] += (
-                                f" gamma={sc_diag.gamma:.4f} "
-                                f"exp_cost={sc_diag.expected_cost:.3f} "
-                                f"resid={sc_diag.cost_residual:.3f}"
+                                f" gamma={diag.gamma:.4f} "
+                                f"exp_cost={diag.expected_cost:.3f} "
+                                f"resid={diag.cost_residual:.3f}"
                             )
                         rows.append(BenchmarkRow(**row_kwargs))
                         if ok:
                             typer.echo(_format_row(rows[-1]), err=True)
                         else:
                             typer.echo(
-                                f"ERROR {family}/{regime}: E,T mismatch", err=True
+                                f"ERROR {family}/{regime}: {constraint} validation failed",
+                                err=True,
                             )
 
     _save_and_display(rows, output, output_json)
@@ -1629,8 +1571,13 @@ def _print_summary(rows: list[BenchmarkRow]) -> None:
         1 for r in rows if r.stage != "verify" and r.status not in ("ok", "boundary")
     )
     total_wall = sum(r.wall_seconds for r in rows)
+    summary = (
+        f"{len(rows) - error_count} passed checks"
+        if rows and all(r.stage == "microcanonical-sample" for r in rows)
+        else f"{converged_count} converged"
+    )
     typer.echo(
-        f"\nTotals: {len(rows)} rows | {converged_count} converged | {error_count} errors | wall={total_wall:.1f}s",
+        f"\nTotals: {len(rows)} rows | {summary} | {error_count} errors | wall={total_wall:.1f}s",
         err=True,
     )
 

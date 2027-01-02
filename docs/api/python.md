@@ -110,6 +110,11 @@ print(diagnostics.exactness)    # generation exactness category
 strength+cost route, `diagnostics` also carries `gamma`, `expected_cost`,
 `observed_cost`, `cost_residual`, and `converged`.
 
+For microcanonical chains, `diagnostics.stages` contains one `SamplingStage`
+per measured kernel. Each reports `kernel`, `proposals`, `accepted`, `held`,
+`timeouts`, `support_changes`, `initialization_s` and `sampling_s`.
+See [how to interpret the counters](../performance/mcmc-diagnostics.md#what-python-reports).
+
 ## Filter
 
 ```python

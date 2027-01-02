@@ -15,6 +15,7 @@
 
 use rand::Rng;
 use rand::SeedableRng;
+#[cfg(test)]
 use std::collections::HashSet;
 
 use super::domain::SupportDomain;
@@ -40,7 +41,15 @@ pub fn greedy_directed_initialize(
     domain: SupportDomain<'_>,
     rng: &mut impl Rng,
 ) -> Result<DegreeSupportState, FixedKTError> {
-    let is_admissible = |s: u64, t: u64| domain.is_admissible(s, t);
+    // Build the membership indices once across all attempts. A candidate
+    // scan must not scan the frozen-pair list again for each destination.
+    let index = |pairs: &[(u64, u64)]| super::domain::ExcludedPairs::new(pairs.to_vec());
+    let allow = domain.allowed.map(index);
+    let exclude = domain.excluded.map(index);
+    let is_admissible = |s: u64, t: u64| {
+        allow.as_ref().map_or(true, |set| set.contains(s, t))
+            && !exclude.as_ref().is_some_and(|set| set.contains(s, t))
+    };
     // Try deterministic first, then fall back to randomized attempts
     // seeded from the caller's generator (no hardcoded retry seeds).
     if let Ok(state) = try_construct(
@@ -121,35 +130,24 @@ where
     F: Fn(u64, u64) -> bool,
 {
     let n = out_degrees.len();
-    let mut out_rem: Vec<u32> = out_degrees.to_vec();
-    let mut in_rem: Vec<u32> = in_degrees.to_vec();
-    let mut edge_set: HashSet<(u64, u64)> = HashSet::new();
-    let mut edges: Vec<(u64, u64)> =
-        Vec::with_capacity(out_degrees.iter().map(|&d| d as usize).sum());
+    let mut in_rem = in_degrees.to_vec();
+    let mut edges = Vec::with_capacity(out_degrees.iter().map(|&d| d as usize).sum());
 
-    // Active nodes with residual out-degree > 0
-    let mut active: Vec<usize> = (0..n).filter(|&i| out_rem[i] > 0).collect();
-
-    while !active.is_empty() {
-        // Sort by residual out-degree descending
-        active.sort_by(|&a, &b| out_rem[b].cmp(&out_rem[a]).then_with(|| a.cmp(&b)));
-        let u = active[0];
-        let d_out = out_rem[u];
-        if d_out == 0 {
-            active.remove(0);
-            continue;
-        }
-
-        // Collect candidate targets
-        let mut candidates: Vec<(u32, usize)> = (0..n)
-            .filter(|&v| {
-                in_rem[v] > 0
-                    && (self_loops || u != v)
-                    && !edge_set.contains(&(u as u64, v as u64))
-                    && is_admissible(u as u64, v as u64)
-            })
-            .map(|v| (in_rem[v], v))
-            .collect();
+    // A row is completed in one pass. Its priority never changes and no
+    // previously inserted edge can have this source.
+    let mut active: Vec<_> = (0..n).filter(|&i| out_degrees[i] > 0).collect();
+    active.sort_unstable_by_key(|&i| (std::cmp::Reverse(out_degrees[i]), i));
+    let mut candidates = Vec::with_capacity(n);
+    for u in active {
+        let d_out = out_degrees[u];
+        candidates.clear();
+        candidates.extend(
+            (0..n)
+                .filter(|&v| {
+                    in_rem[v] > 0 && (self_loops || u != v) && is_admissible(u as u64, v as u64)
+                })
+                .map(|v| (in_rem[v], v)),
+        );
 
         if candidates.len() < d_out as usize {
             return Err(FixedKTError::InitializationFailed(format!(
@@ -158,8 +156,20 @@ where
             )));
         }
 
-        // Sort candidates by in-degree descending
-        candidates.sort_by_key(|c| std::cmp::Reverse(c.0));
+        // Random retries shuffle every tie group, including those outside
+        // the prefix. Preserve the RNG stream. Otherwise select only the
+        // prefix, retaining the original index tie-break and insertion order.
+        if rng.is_none() {
+            let key = |&(d, v): &(u32, usize)| (std::cmp::Reverse(d), v);
+            let take = d_out as usize;
+            if take < candidates.len() {
+                candidates.select_nth_unstable_by_key(take, key);
+                candidates.truncate(take);
+            }
+            candidates.sort_unstable_by_key(key);
+        } else {
+            candidates.sort_by_key(|c| std::cmp::Reverse(c.0));
+        }
 
         if let Some(rng) = rng.as_mut() {
             // Randomize among equal in-degrees (Fisher-Yates shuffle within ties)
@@ -183,13 +193,9 @@ where
         // Take d_out candidates
         for &(_, v) in candidates.iter().take(d_out as usize) {
             let pair = (u as u64, v as u64);
-            edge_set.insert(pair);
             edges.push(pair);
             in_rem[v] = in_rem[v].saturating_sub(1);
         }
-        out_rem[u] = 0;
-
-        active.retain(|&i| out_rem[i] > 0);
     }
 
     // Check in-degree satisfaction

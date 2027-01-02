@@ -124,4 +124,10 @@ def test_benchmark_cli_micro_full_suite(tmp_path: Path) -> None:
         "degree-events",
         "edges-events",
     }
+    for row in rows:
+        stages = row["mcmc_stages"]
+        assert row["mcmc_proposals"] == sum(stage["proposals"] for stage in stages)
+        assert row["mcmc_accepted"] == sum(stage["accepted"] for stage in stages)
+        if row["constraint"] == "degree-events":
+            assert stages[0]["kernel"] == "binary_support"
     assert all(row["status"] == "ok" for row in rows)

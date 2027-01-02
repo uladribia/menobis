@@ -288,18 +288,13 @@ fn pick_column(
     rng: &mut impl Rng,
 ) -> Option<usize> {
     let n = col_mass.len();
-    let mut ranked: Vec<usize> = (0..n)
-        .filter(|&j| {
-            col_mass[j] > 0
-                && col_slots[j] > 0
-                && domain.is_admissible(row as u64, j as u64)
-                && !extras_set.contains(&(row as u64, j as u64))
-        })
-        .collect();
-    if ranked.is_empty() {
-        return None;
-    }
-    ranked.sort_by(|&a, &b| {
+    let candidates = (0..n).filter(|&j| {
+        col_mass[j] > 0
+            && col_slots[j] > 0
+            && domain.is_admissible(row as u64, j as u64)
+            && !extras_set.contains(&(row as u64, j as u64))
+    });
+    let compare = |&a: &usize, &b: &usize| {
         let (pa, ma, sa) = (
             constructed_pressure(col_mass[a], col_slots[a]),
             col_mass[a],
@@ -314,14 +309,19 @@ fn pick_column(
             .then_with(|| mb.cmp(&ma))
             .then_with(|| sa.cmp(&sb))
             .then_with(|| a.cmp(&b))
-    });
+    };
     if attempt == 0 {
-        Some(ranked[0])
-    } else {
-        let top = ranked.len().min(window.max(1));
-        let idx = rng.random_range(0..top);
-        Some(ranked[idx])
+        return candidates.min_by(compare);
     }
+    let mut ranked: Vec<_> = candidates.collect();
+    if ranked.is_empty() {
+        return None;
+    }
+    let top = ranked.len().min(window.max(1));
+    // The total order (including column index) makes this the same
+    // random rank as in the full sort, even on ties.
+    let idx = rng.random_range(0..top);
+    Some(*ranked.select_nth_unstable_by(idx, compare).1)
 }
 
 /// Outcome of one slot-aware extras transport attempt (positive-`y`

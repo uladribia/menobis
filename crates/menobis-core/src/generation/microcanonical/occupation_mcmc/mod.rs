@@ -21,6 +21,7 @@ pub mod initializer;
 pub mod move_cycle;
 pub mod problem;
 pub mod rectangle;
+mod reduction;
 pub mod repair;
 pub mod state;
 pub mod target;

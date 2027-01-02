@@ -105,9 +105,9 @@ sample = sample_model(
 ```
 
 Use `sample_model_detailed` to inspect the fit. Check `converged`,
-`cost_residual` and `expected_cost_standard_error` together. A narrow
-search interval can trigger `converged=True` even if the estimates still
-miss the requested precision. The returned network's realized cost can
+`cost_residual` and `expected_cost_standard_error` together. Both the absolute residual
+and the standard error multiplied by the confidence multiplier must fit
+within the tolerance. A narrow search interval alone cannot certify the fit. The returned network's realized cost can
 differ from the mean.
 
 When pairs are fixed, all published quantities are on the **full**

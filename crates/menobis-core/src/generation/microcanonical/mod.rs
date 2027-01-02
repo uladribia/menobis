@@ -13,6 +13,7 @@ pub mod mcmc;
 pub mod occupation_mcmc;
 pub mod route;
 pub mod support;
+pub mod trace;
 
 // Re-exports from conditional/fixed_et
 pub use conditional::fixed_et::{

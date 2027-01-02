@@ -16,7 +16,7 @@ The current implementations have several known limits.
 | Route | What to check before interpreting frequencies |
 |---|---|
 | `EDGES_EVENTS` | The support is uniform. The exactness label now follows the allocation method: `exact_direct` only for direct allocations, `exact_stationary_mcmc` for the finite Gibbs fallback. |
-| `DEGREE_EVENTS` | Two-edge switches alone may leave a support frozen. The support chain now mixes in an alternating-cycle branch; the disconnected triangle and period-two witnesses below remain reachable-limit examples. |
+| `DEGREE_EVENTS` | Two-edge switches alone may leave a support frozen. Alternating cycles can reverse a directed triangle. Holds break the periodicity of pure switches. |
 | `STRENGTH` | Fixed (corrected) in 2026-12: every sweep applies the same power of the elementary kernel. |
 | `STRENGTH_COST` | The same fixed sweep applies to cost estimation and sampling. Check the [cost fit](../guide/spatial-costs.md#microcanonical-hybrid-semantics) separately. |
 | `STRENGTH_EDGES`, `STRENGTH_DEGREE` | Caps on auxiliary moves can make some feasible tables unreachable. |
@@ -66,12 +66,12 @@ state. Aperiodicity rules out a forced return schedule. In a finite chain
 these two properties together with invariance give convergence to the
 target from any starting state.
 
-- **Disconnected supports.** With three nodes, no diagonal and all
+- **Switches alone.** With three nodes, no diagonal and all
   in/out degrees equal to one, there are two directed triangles.
   Every two-edge switch creates a forbidden loop. See
   [Berger and Müller-Hannemann](https://arxiv.org/abs/0912.0685).
 - **Period two.** With two nodes, loops allowed and the same unit degrees,
-  every switch alternates the diagonal and antidiagonal. Each sweep has
+  every switch alternates the diagonal and antidiagonal. A pure switch sweep has
   two switches, so the observed support always returns to its start.
 - **Short bridges.** With two nodes, loops allowed, ME, both margins
   \((17,17)\) and \(E=2\), the only tables are the diagonal and
@@ -82,10 +82,23 @@ target from any starting state.
 
 ## What Python reports
 
-`sample_model_detailed` returns a single final network, a method and a
-classification. Only the hybrid cost route currently includes numerical
-MCMC counters in `diagnostics`. Its `accepted` and `proposals` describe
-the cost fit. They exclude the subsequent sampling run.
+Inspect `sample_model_detailed(...).diagnostics.stages`. A single
+degree-events call can run both a support chain and an allocation chain.
+Each stage includes burn-in and thinning. Times are in seconds.
+
+| Kernel | One proposal | What `accepted` counts |
+|---|---|---|
+| `binary_support` | Hold, switch or alternating cycle | Changes of support |
+| `pair_gibbs` | Redraw the split of a pair of counts | Gibbs draws, including unchanged splits |
+| `strength` | Rectangle | Accepted Metropolis moves |
+| `edge_bridge` | Local move or bridge | Local accepts and successful bridge returns |
+| `degree_trace` | First-return attempt | Returns to a different table |
+
+The totals add work across stages. For movement, inspect `support_changes`
+where available and `timeouts` for capped excursions. A timeout restores
+the starting table. A missing count means it was not measured. Direct
+allocations skip Gibbs. For hybrid cost the top-level `accepted` and
+`proposals` cover the gamma fit only, excluding subsequent sampling.
 
 1. Recompute the hard constraints and check the allowed pairs.
 2. Repeat the call with different seeds and, where supported, larger

@@ -73,8 +73,11 @@ pub fn sample_fixed_kt_core(
     config: &FixedKTConfig,
 ) -> Result<SampledNetwork, FixedKTError> {
     // ---- Step 1: Validate degree sequences ----
-    let seq =
-        DirectedDegreeSequence::new(out_degrees.to_vec(), in_degrees.to_vec(), config.self_loops)?;
+    let seq = DirectedDegreeSequence::check_margins(
+        out_degrees.to_vec(),
+        in_degrees.to_vec(),
+        config.self_loops,
+    )?;
 
     let e = seq.edge_count;
 

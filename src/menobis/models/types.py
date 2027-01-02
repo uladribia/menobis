@@ -289,6 +289,20 @@ class DegreeEventsFit(FitResult):
 
 
 @dataclass(frozen=True)
+class SamplingStage:
+    """One microcanonical kernel, including burn-in and thinning."""
+
+    kernel: str
+    proposals: int
+    accepted: int
+    held: int | None
+    timeouts: int
+    support_changes: int | None
+    initialization_s: float = field(compare=False)
+    sampling_s: float = field(compare=False)
+
+
+@dataclass(frozen=True)
 class SamplingDiagnostics:
     """Diagnostics for a sampling run."""
 
@@ -309,6 +323,7 @@ class SamplingDiagnostics:
     cost_residual: float | None = None
     converged: bool | None = None
     proposals: int | None = None
+    stages: tuple[SamplingStage, ...] = ()
 
 
 @dataclass(frozen=True)

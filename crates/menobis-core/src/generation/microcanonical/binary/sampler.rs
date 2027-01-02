@@ -148,8 +148,7 @@ impl FixedDegreeChain {
                 self.diagnostics.mcmc.accepted += 1;
             }
             SwitchOutcome::Hold => {
-                // We don't track hold subtypes here for simplicity;
-                // the switch and cycle modules don't return subtypes.
+                self.diagnostics.mcmc.held += 1;
             }
         }
         outcome
@@ -216,6 +215,7 @@ pub fn sample_fixed_degree_support_with_rng(
         ));
     }
 
+    let start = std::time::Instant::now();
     // Heterogeneity classification
     let het = diagnostics::classify_heterogeneity(out_degrees, in_degrees);
 
@@ -249,11 +249,22 @@ pub fn sample_fixed_degree_support_with_rng(
     chain.diagnostics.representation = repr;
     chain.diagnostics.heterogeneity = het;
 
+    let init = start.elapsed().as_secs_f64();
+    let start = std::time::Instant::now();
     // Burn in (caller-owned generator)
     chain.burn_in(rng, domain);
 
     // Sample (one after burn-in)
     chain.sample_support(rng, domain);
+
+    let mut stage = super::super::trace::Stage::chain(
+        "binary_support",
+        &chain.diagnostics.mcmc,
+        init,
+        start.elapsed().as_secs_f64(),
+    );
+    stage.support_changes = Some(stage.accepted);
+    stage.record();
 
     // If complement mode, invert back to original representation
     if repr == RepresentationMode::Complement {
