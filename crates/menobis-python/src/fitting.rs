@@ -639,19 +639,7 @@ pub(crate) fn fit_edges_events(
     layers: u32,
     max_iterations: usize,
 ) -> PyResult<(f64, f64, f64, f64, bool, usize)> {
-    let occ_family = match family {
-        "poisson" => menobis_core::distribution::OccupationFamily::Poisson,
-        "binomial" => menobis_core::distribution::OccupationFamily::Binomial(layers),
-        "geometric" => menobis_core::distribution::OccupationFamily::Geometric,
-        "negative_binomial" => {
-            menobis_core::distribution::OccupationFamily::NegativeBinomial(layers)
-        }
-        other => {
-            return Err(PyValueError::new_err(format!(
-                "unknown occupation family: {other}"
-            )))
-        }
-    };
+    let occ_family = occupation(family, layers)?;
     let result = core_fit_edges_events(
         occ_family,
         total_edges,
@@ -1217,4 +1205,31 @@ pub(crate) fn fit_partial_strength_degree_w_full(
         r.converged,
         r.iterations,
     )
+}
+
+fn occupation(family: &str, layers: u32) -> PyResult<menobis_core::distribution::OccupationFamily> {
+    Ok(match family {
+        "poisson" => menobis_core::distribution::OccupationFamily::Poisson,
+        "binomial" => menobis_core::distribution::OccupationFamily::Binomial(layers),
+        "geometric" => menobis_core::distribution::OccupationFamily::Geometric,
+        "negative_binomial" => {
+            menobis_core::distribution::OccupationFamily::NegativeBinomial(layers)
+        }
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown occupation family: {other}"
+            )))
+        }
+    })
+}
+
+#[pyfunction]
+pub(crate) fn positive_rate(
+    family: &str,
+    target: f64,
+    layers: u32,
+    budget: usize,
+) -> PyResult<(f64, bool, usize)> {
+    menobis_core::fitting::edges_events::positive_rate(occupation(family, layers)?, target, budget)
+        .map_err(|e| PyValueError::new_err(e.to_string()))
 }

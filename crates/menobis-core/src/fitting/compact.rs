@@ -312,7 +312,7 @@ pub fn fit(
                 &opts,
             ),
             Family::W(m) => {
-                fit_strength_cost_w_lbfgs_masked(so, si, x, y, c.max(0.), m, &mask, tol, budget)
+                fit_strength_cost_w_newton_masked(so, si, x, y, c.max(0.), m, &mask, tol, budget)
             }
         };
         out.x = f.x;

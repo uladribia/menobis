@@ -32,6 +32,23 @@ class ConicDiagnostics:
 
 
 @dataclass(frozen=True)
+class NewtonDiagnostics:
+    """One numerical stage. W domain margin is min(1-q) over unrestricted pairs."""
+
+    termination: str
+    steps: int
+    hessian_products: int
+    rejected_trials: int
+    flat_products: int
+    regularization: float
+    min_curvature: float | None
+    min_domain_margin: float | None
+    objective: float | None
+    residual: float | None
+    decrement_squared: float
+
+
+@dataclass(frozen=True)
 class OptimizationDiagnostics:
     """Shared optimization diagnostics for fitted models."""
 
@@ -43,6 +60,7 @@ class OptimizationDiagnostics:
     total_strength_residual: float | None = None
     cost_residual: float | None = None
     conic: ConicDiagnostics | None = None
+    newton: tuple[NewtonDiagnostics, ...] = ()
 
 
 class FitResult:

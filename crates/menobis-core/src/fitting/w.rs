@@ -265,55 +265,7 @@ pub fn strength_cost_residuals(
     )
 }
 
-// Build one row or column at a time from the sparse mask. A zero multiplier
-// contributes neither weight nor slope, including on an excluded diagonal.
-fn free_factors(values: &[f64], excluded: &[usize], free: &mut [f64]) {
-    free.copy_from_slice(values);
-    for &j in excluded {
-        free[j] = 0.;
-    }
-}
-
-/// Update one set of W multipliers on the free pairs. For q = u v,
-/// E[t] = M q/(1-q) and dE[t]/du = M v/(1-q)^2. Limit upward steps
-/// to half the distance to the first pole. A frozen pair sets no bound.
-fn update_axis<'a>(
-    values: &mut [f64],
-    other: &[f64],
-    targets: &[f64],
-    layers: f64,
-    excluded: impl Fn(usize) -> &'a [usize],
-    free: &mut [f64],
-) {
-    for (i, (u, &target)) in values.iter_mut().zip(targets).enumerate() {
-        if target == 0. {
-            continue;
-        }
-        let mut predicted = 0.;
-        let mut slope = 0.;
-        let mut peak = 0_f64;
-        free_factors(other, excluded(i), free);
-        for &v in free.iter() {
-            peak = peak.max(v);
-            let q = *u * v;
-            let inv = 1. / (1. - q);
-            predicted += layers * q * inv;
-            slope += layers * v * inv * inv;
-        }
-        if slope > 0. {
-            let step = (target - predicted) / slope;
-            let room = (1. - *u * peak) / peak;
-            let trial = (*u + step.min(0.5 * room)).max(0.);
-            // Even a half step can round to the pole at machine precision.
-            if trial * peak < 1. {
-                *u = trial;
-            }
-        }
-    }
-}
-
-/// Masked W(M) strength fit. Test both free margins at the same iterate.
-/// Small changes in x,y do not bound moment errors as x_i y_j approaches one.
+/// Adjust free margins with the shared Newton solver.
 #[must_use]
 pub fn balance_sparse_masked_strength_w(
     strength_out: &[f64],
@@ -323,65 +275,20 @@ pub fn balance_sparse_masked_strength_w(
     tolerance: f64,
     max_iterations: usize,
 ) -> super::FitResult {
-    let n = strength_out.len();
-    let m = f64::from(layers);
-    let avg = strength_out.iter().sum::<f64>() / mask.n_free().max(1) as f64;
-    let initial = (avg / (avg + m)).sqrt().clamp(1e-8, 0.5);
-    let init = |targets: &[f64]| -> Vec<f64> {
-        targets
-            .iter()
-            .map(|&s| if s > 0. { initial } else { 0. })
-            .collect()
-    };
-    let mut x = init(strength_out);
-    let mut y = init(strength_in);
-    let mut rows = vec![0.; n];
-    let mut cols = vec![0.; n];
-    let mut free = vec![0.; n];
-    let mut iterations = 0;
-    let converged = loop {
-        rows.copy_from_slice(strength_out);
-        cols.copy_from_slice(strength_in);
-        for (i, &xi) in x.iter().enumerate() {
-            free_factors(&y, mask.masked_cols_in_row(i), &mut free);
-            for (j, &yj) in free.iter().enumerate() {
-                let q = xi * yj;
-                let mean = m * q / (1. - q);
-                rows[i] -= mean;
-                cols[j] -= mean;
-            }
-        }
-        if super::support::moments_match(&rows, strength_out, tolerance)
-            && super::support::moments_match(&cols, strength_in, tolerance)
-        {
-            break true;
-        }
-        if iterations == max_iterations {
-            break false;
-        }
-        update_axis(
-            &mut y,
-            &x,
-            strength_in,
-            m,
-            |j| mask.masked_rows_in_col(j),
-            &mut free,
-        );
-        update_axis(
-            &mut x,
-            &y,
-            strength_out,
-            m,
-            |i| mask.masked_cols_in_row(i),
-            &mut free,
-        );
-        iterations += 1;
-    };
+    let r = super::margins::fit(
+        super::joint::Family::W(layers),
+        strength_out,
+        strength_in,
+        mask,
+        None,
+        tolerance,
+        max_iterations,
+    );
     super::FitResult {
-        x,
-        y,
-        converged,
-        iterations,
+        x: r.x,
+        y: r.y,
+        converged: r.converged,
+        iterations: r.iterations,
     }
 }
 
@@ -397,7 +304,7 @@ pub fn fit_strength_geometric(
         tolerance: opts.tolerance,
         max_iterations: opts.max_iterations,
     };
-    let result = super::w_lbfgs::fit_strength_w_newton(strength_out, strength_in, 1, &cost_opts);
+    let result = super::w_newton::fit_strength_w_newton(strength_out, strength_in, 1, &cost_opts);
     newton_to_w_strength_result(result, 1, strength_out, strength_in, opts)
 }
 
@@ -415,7 +322,7 @@ pub fn fit_strength_negative_binomial(
         max_iterations: opts.max_iterations,
     };
     let result =
-        super::w_lbfgs::fit_strength_w_newton(strength_out, strength_in, layers, &cost_opts);
+        super::w_newton::fit_strength_w_newton(strength_out, strength_in, layers, &cost_opts);
     newton_to_w_strength_result(result, layers, strength_out, strength_in, opts)
 }
 
@@ -429,7 +336,7 @@ pub fn fit_strength_edges_geometric(
 ) -> WStrengthEdgesFitResult {
     let n = strength_out.len();
     let mask = PairMask::from_self_loops(n, opts.self_loops);
-    super::w_lbfgs::fit_strength_edges_w_lbfgs(
+    super::w_newton::fit_strength_edges_w_newton(
         strength_out,
         strength_in,
         target_edges,
@@ -451,7 +358,7 @@ pub fn fit_strength_edges_negative_binomial(
 ) -> WStrengthEdgesFitResult {
     let n = strength_out.len();
     let mask = PairMask::from_self_loops(n, opts.self_loops);
-    super::w_lbfgs::fit_strength_edges_w_lbfgs(
+    super::w_newton::fit_strength_edges_w_newton(
         strength_out,
         strength_in,
         target_edges,
@@ -617,7 +524,7 @@ fn fit_strength_degree_w(
         };
     }
 
-    let (x, y, z, w, converged, iterations) = super::w_lbfgs::fit_strength_degree_w_newton(
+    let (x, y, z, w, converged, iterations) = super::w_newton::fit_strength_degree_w_newton(
         strength_out,
         strength_in,
         degree_out,
@@ -737,40 +644,11 @@ pub struct DegreeEventsFitResult {
     pub iterations: usize,
 }
 
-/// Solve q from positive geometric mean = 1/(1-q) = avg_weight.
-fn solve_ztg_q(avg_weight: f64) -> f64 {
-    // positive geometric mean = 1/(1-q), so q = 1 - 1/avg_weight
-    (1.0 - 1.0 / avg_weight).clamp(0.0, 1.0 - 1e-15)
-}
-
-/// Solve q from positive negative binomial(M) mean = Mq/((1-q)(1-(1-q)^M)) = avg_weight via bisection.
-fn solve_ztnb_q(avg_weight: f64, layers: u32) -> f64 {
-    let m = f64::from(layers);
-    if avg_weight == 1. {
-        return 0.;
-    }
-    let mut low = 1e-15_f64;
-    let mut high = 1.0 - 1e-15_f64;
-    for _ in 0..200 {
-        let mid = 0.5 * (low + high);
-        let val = m * mid / (1. - mid) / -(m * (-mid).ln_1p()).exp_m1();
-        if val < avg_weight {
-            low = mid;
-        } else {
-            high = mid;
-        }
-        if high - low < 1e-15 {
-            break;
-        }
-    }
-    0.5 * (low + high)
-}
-
 /// Fit the W degree-events geometric model.
 ///
 /// Decomposes into:
 /// 1. Solve q from positive geometric mean = T/E (analytic).
-/// 2. Fit occupation via standard Bernoulli degree IPF.
+/// 2. Fit occupation via standard Bernoulli Newton-CG.
 #[must_use]
 pub fn fit_degree_events_geometric(
     degree_out: &[f64],
@@ -783,26 +661,35 @@ pub fn fit_degree_events_geometric(
     let e: f64 = degree_out.iter().sum();
     let t = total_events as f64;
     let avg_weight = if e > 0.0 { t / e } else { 1.0 };
-    let q = solve_ztg_q(avg_weight);
+    let rate = super::edges_events::positive_rate(
+        crate::distribution::OccupationFamily::Geometric,
+        avg_weight,
+        max_iterations,
+    );
+    let (q, ok, steps) = rate.unwrap_or((0., false, 0));
     let fit =
         balance_degree_bernoulli(degree_out, degree_in, self_loops, tolerance, max_iterations);
     DegreeEventsFitResult {
         boundary: fit.boundary,
-        feasible: fit.feasible,
+        feasible: fit.feasible
+            && !matches!(
+                rate,
+                Err(super::edges_events::EdgesEventsFitError::MeanOutOfSupport)
+            ),
         x: fit.x,
         y: fit.y,
         q,
         positive_mean: avg_weight,
-        converged: fit.converged,
-        iterations: fit.iterations,
+        converged: fit.converged && ok,
+        iterations: fit.iterations.max(steps),
     }
 }
 
 /// Fit the W degree-events negative binomial(M) model.
 ///
 /// Decomposes into:
-/// 1. Solve q from positive negative binomial(M) mean = T/E via bisection.
-/// 2. Fit occupation via standard Bernoulli degree IPF.
+/// 1. Solve q from positive negative binomial(M) mean = T/E via Newton.
+/// 2. Fit occupation via standard Bernoulli Newton-CG.
 #[must_use]
 pub fn fit_degree_events_negative_binomial(
     degree_out: &[f64],
@@ -816,18 +703,27 @@ pub fn fit_degree_events_negative_binomial(
     let e: f64 = degree_out.iter().sum();
     let t = total_events as f64;
     let avg_weight = if e > 0.0 { t / e } else { 1.0 };
-    let q = solve_ztnb_q(avg_weight, layers);
+    let rate = super::edges_events::positive_rate(
+        crate::distribution::OccupationFamily::NegativeBinomial(layers),
+        avg_weight,
+        max_iterations,
+    );
+    let (q, ok, steps) = rate.unwrap_or((0., false, 0));
     let fit =
         balance_degree_bernoulli(degree_out, degree_in, self_loops, tolerance, max_iterations);
     DegreeEventsFitResult {
         boundary: fit.boundary,
-        feasible: fit.feasible,
+        feasible: fit.feasible
+            && !matches!(
+                rate,
+                Err(super::edges_events::EdgesEventsFitError::MeanOutOfSupport)
+            ),
         x: fit.x,
         y: fit.y,
         q,
         positive_mean: avg_weight,
-        converged: fit.converged,
-        iterations: fit.iterations,
+        converged: fit.converged && ok,
+        iterations: fit.iterations.max(steps),
     }
 }
 

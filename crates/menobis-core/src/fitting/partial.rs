@@ -1,16 +1,15 @@
 //! Full-pipeline partial-constraint fitting.
 //!
 //! Each function takes raw inputs (sequences, known pairs, options) and returns
-//! a sparse intensity table. All mask building, excess computation, balancing, IPF,
+//! a sparse intensity table. All mask building, excess computation, balancing, Newton-CG,
 //! and result assembly happens in Rust.
 
 use super::joint::Family;
-use super::support::max_pair_delta;
+
 use super::{
     balance_sparse_masked_degree_bernoulli, balance_sparse_masked_strength_degree_poisson,
     balance_sparse_masked_strength_poisson, fit_strength_cost_binomial_coordinates_masked,
-    fit_strength_cost_w_lbfgs_masked, CostFitOptions, FitResult, PartialFitResult,
-    StrengthCostFitResult,
+    fit_strength_cost_w_newton_masked, CostFitOptions, PartialFitResult, StrengthCostFitResult,
 };
 use crate::constraints::mask::PairMask;
 
@@ -127,7 +126,7 @@ fn assemble_result_sparse(
     }
 }
 
-/// Full partial strength-Poisson fit: excess → sparse masked IPF → intensity table.
+/// Full partial strength-Poisson fit: excess → sparse masked Newton-CG → intensity table.
 ///
 /// Uses `PairMask` for O(N+K) memory instead of O(N²).
 #[must_use]
@@ -199,7 +198,7 @@ pub fn fit_partial_strength(
     )
 }
 
-/// Full partial degree-Bernoulli fit: excess → masked IPF → intensity table.
+/// Full partial degree-Bernoulli fit: excess → masked Newton-CG → intensity table.
 #[must_use]
 pub fn fit_partial_degree(
     degree_out: &[f64],
@@ -254,7 +253,7 @@ pub fn fit_partial_degree(
     )
 }
 
-/// Full partial strength-degree fit: excess → masked 4-var IPF → intensity table.
+/// Full partial strength-degree fit: excess → masked 4-var Newton-CG → intensity table.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn fit_partial_strength_degree(
@@ -448,120 +447,6 @@ pub fn fit_partial_strength_edges(
 use super::support::coord_distance;
 
 #[allow(clippy::too_many_arguments)]
-fn balance_masked_coordinate_strength_cost_fixed_gamma(
-    strength_out: &[f64],
-    strength_in: &[f64],
-    coord_x: &[f64],
-    coord_y: &[f64],
-    mask: &PairMask,
-    gamma: f64,
-    tolerance: f64,
-    max_iterations: usize,
-    x_init: Option<&[f64]>,
-    y_init: Option<&[f64]>,
-) -> FitResult {
-    let n = strength_out.len();
-    let total: f64 = strength_out.iter().sum();
-    let sqrt_t = total.sqrt().max(1.0);
-    let mut x: Vec<f64> = x_init.map_or_else(
-        || {
-            strength_out
-                .iter()
-                .map(|&s| if s > 0.0 { s / sqrt_t } else { 0.0 })
-                .collect()
-        },
-        <[f64]>::to_vec,
-    );
-    let mut y: Vec<f64> = y_init.map_or_else(
-        || {
-            strength_in
-                .iter()
-                .map(|&s| if s > 0.0 { s / sqrt_t } else { 0.0 })
-                .collect()
-        },
-        <[f64]>::to_vec,
-    );
-
-    for iter in 0..max_iterations {
-        let old_x = x.clone();
-        let old_y = y.clone();
-        for j in 0..n {
-            if strength_in[j] <= 0.0 {
-                y[j] = 0.0;
-                continue;
-            }
-            let denom: f64 = (0..n)
-                .filter(|&i| !mask.is_masked(i, j))
-                .map(|i| {
-                    let d = coord_distance(coord_x, coord_y, i, j);
-                    x[i] * (-gamma * d).clamp(-700.0, 700.0).exp()
-                })
-                .sum();
-            y[j] = if denom > 0.0 {
-                strength_in[j] / denom
-            } else {
-                0.0
-            };
-        }
-        for i in 0..n {
-            if strength_out[i] <= 0.0 {
-                x[i] = 0.0;
-                continue;
-            }
-            let denom: f64 = (0..n)
-                .filter(|&j| !mask.is_masked(i, j))
-                .map(|j| {
-                    let d = coord_distance(coord_x, coord_y, i, j);
-                    y[j] * (-gamma * d).clamp(-700.0, 700.0).exp()
-                })
-                .sum();
-            x[i] = if denom > 0.0 {
-                strength_out[i] / denom
-            } else {
-                0.0
-            };
-        }
-        if max_pair_delta(&x, &old_x, &y, &old_y) < tolerance {
-            return FitResult {
-                x,
-                y,
-                converged: true,
-                iterations: iter + 1,
-            };
-        }
-    }
-    FitResult {
-        x,
-        y,
-        converged: false,
-        iterations: max_iterations,
-    }
-}
-
-fn expected_masked_coordinate_cost(
-    x: &[f64],
-    y: &[f64],
-    coord_x: &[f64],
-    coord_y: &[f64],
-    mask: &PairMask,
-    gamma: f64,
-) -> f64 {
-    let n = x.len();
-    let mut total = 0.0;
-    #[allow(clippy::needless_range_loop)]
-    for i in 0..n {
-        for j in 0..n {
-            if mask.is_masked(i, j) {
-                continue;
-            }
-            let d = coord_distance(coord_x, coord_y, i, j);
-            total += x[i] * y[j] * d * (-gamma * d).clamp(-700.0, 700.0).exp();
-        }
-    }
-    total
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(super) fn fit_masked_strength_cost_poisson_coordinates(
     strength_out: &[f64],
     strength_in: &[f64],
@@ -572,116 +457,15 @@ pub(super) fn fit_masked_strength_cost_poisson_coordinates(
     tolerance: f64,
     max_iterations: usize,
 ) -> StrengthCostFitResult {
-    let solve_at = |gamma: f64, x_init: Option<&[f64]>, y_init: Option<&[f64]>| {
-        let fit = balance_masked_coordinate_strength_cost_fixed_gamma(
-            strength_out,
-            strength_in,
-            coord_x,
-            coord_y,
-            mask,
-            gamma,
-            tolerance,
-            max_iterations,
-            x_init,
-            y_init,
-        );
-        let delta = expected_masked_coordinate_cost(&fit.x, &fit.y, coord_x, coord_y, mask, gamma)
-            - target_cost;
-        (fit, delta)
-    };
-
-    let (fit_zero, delta_zero) = solve_at(0.0, None, None);
-    if delta_zero.abs() <= tolerance {
-        return StrengthCostFitResult {
-            x: fit_zero.x,
-            y: fit_zero.y,
-            gamma: 0.0,
-            converged: fit_zero.converged,
-            iterations: fit_zero.iterations,
-        };
-    }
-    let mut low = 0.0;
-    let mut high = 0.0;
-    let mut low_fit = fit_zero.clone();
-    let mut high_fit = fit_zero.clone();
-    let mut low_delta = delta_zero;
-    let mut high_delta = delta_zero;
-    let mut step = 1.0_f64;
-    for _ in 0..64 {
-        if delta_zero > 0.0 {
-            high = step;
-            let (fit, delta) = solve_at(high, Some(&high_fit.x), Some(&high_fit.y));
-            high_fit = fit;
-            high_delta = delta;
-            if high_delta <= 0.0 {
-                break;
-            }
-        } else {
-            low = -step;
-            let (fit, delta) = solve_at(low, Some(&low_fit.x), Some(&low_fit.y));
-            low_fit = fit;
-            low_delta = delta;
-            if low_delta >= 0.0 {
-                break;
-            }
-        }
-        step *= 2.0;
-    }
-    if !(low_delta >= 0.0 && high_delta <= 0.0) {
-        let (best_fit, gamma) = if low_delta.abs() < high_delta.abs() {
-            (low_fit, low)
-        } else {
-            (high_fit, high)
-        };
-        return StrengthCostFitResult {
-            x: best_fit.x,
-            y: best_fit.y,
-            gamma,
-            converged: false,
-            iterations: max_iterations,
-        };
-    }
-    let mut best_gamma = if low_delta.abs() < high_delta.abs() {
-        low
-    } else {
-        high
-    };
-    let mut best_fit = if low_delta.abs() < high_delta.abs() {
-        low_fit
-    } else {
-        high_fit
-    };
-    let mut best_delta = low_delta.abs().min(high_delta.abs());
-    for iter in 0..max_iterations {
-        let mid = 0.5 * (low + high);
-        let (fit, delta) = solve_at(mid, Some(&best_fit.x), Some(&best_fit.y));
-        if delta.abs() < best_delta {
-            best_delta = delta.abs();
-            best_gamma = mid;
-            best_fit = fit.clone();
-        }
-        if delta.abs() <= tolerance {
-            return StrengthCostFitResult {
-                x: fit.x,
-                y: fit.y,
-                gamma: mid,
-                converged: fit.converged,
-                iterations: iter + 1,
-            };
-        }
-        if delta > 0.0 {
-            low = mid;
-        } else {
-            high = mid;
-        }
-    }
-    StrengthCostFitResult {
-        x: best_fit.x,
-        y: best_fit.y,
-        gamma: best_gamma,
-        converged: best_fit.converged && best_delta <= tolerance,
-        iterations: max_iterations,
-    }
+    super::margins::fit(
+        super::joint::Family::Me,
+        strength_out,
+        strength_in,
+        mask,
+        Some((coord_x, coord_y, target_cost)),
+        tolerance,
+        max_iterations,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -876,7 +660,7 @@ pub fn fit_partial_strength_cost_w_coordinates(
         target_cost,
         self_loops,
         |excess_out, excess_in, excess_cost, mask| {
-            fit_strength_cost_w_lbfgs_masked(
+            fit_strength_cost_w_newton_masked(
                 excess_out,
                 excess_in,
                 coord_x,
@@ -904,7 +688,7 @@ pub fn fit_partial_strength_cost_w_coordinates(
 // B (Binomial) partial fits
 // ---------------------------------------------------------------------------
 
-/// Full partial B(M) strength fit: excess → masked IPF → intensity table.
+/// Full partial B(M) strength fit: excess → masked Newton-CG → intensity table.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn fit_partial_strength_binomial(
@@ -1173,7 +957,7 @@ pub fn fit_partial_strength_degree_binomial(
 // W (Geometric/NegBin) partial fits
 // ---------------------------------------------------------------------------
 
-/// Full partial W(M) strength fit: excess -> masked IPF -> intensity table.
+/// Full partial W(M) strength fit: excess -> masked Newton-CG -> intensity table.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn fit_partial_strength_w(
@@ -1326,7 +1110,7 @@ pub fn fit_partial_strength_degree_w(
     balance_excess(&mut excess_s_out, &mut excess_s_in);
     balance_excess(&mut excess_k_out, &mut excess_k_in);
 
-    let (x, y, z, w, converged, iterations) = super::w_lbfgs::fit_strength_degree_w_newton_masked(
+    let (x, y, z, w, converged, iterations) = super::w_newton::fit_strength_degree_w_newton_masked(
         &excess_s_out,
         &excess_s_in,
         &excess_k_out,
@@ -1365,7 +1149,7 @@ pub fn fit_partial_strength_degree_w(
     )
 }
 
-/// Full partial W strength-edges fit: excess → L-BFGS → intensity table.
+/// Full partial W strength-edges fit: excess → Newton-CG → intensity table.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn fit_partial_strength_edges_w(
@@ -1417,7 +1201,7 @@ pub fn fit_partial_strength_edges_w(
     }
 
     balance_excess(&mut excess_out, &mut excess_in);
-    let fit = super::w_lbfgs::fit_strength_edges_w_lbfgs(
+    let fit = super::w_newton::fit_strength_edges_w_newton(
         &excess_out,
         &excess_in,
         excess_edges,

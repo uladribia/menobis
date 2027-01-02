@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, cast
+from dataclasses import is_dataclass, replace
+from functools import wraps
+from typing import TYPE_CHECKING, Any, ParamSpec, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -63,6 +65,34 @@ def route_model(
             raise UnsupportedModelCaseError(msg)
 
 
+_P = ParamSpec("_P")
+
+
+def _with_diagnostics(fit: Callable[_P, FitResult]) -> Callable[_P, FitResult]:
+    """Collect all native stages without changing the selected PCG mode."""
+
+    @wraps(fit)
+    def measured(*args: _P.args, **kwargs: _P.kwargs) -> FitResult:
+        from menobis import _menobis
+        from menobis.models.types import NewtonDiagnostics
+
+        result, trace = _menobis._trace_fit(lambda: fit(*args, **kwargs))
+        if (
+            not trace
+            or result.diagnostics is None
+            or not is_dataclass(result)
+            or isinstance(result, type)
+        ):
+            return result
+        stages = tuple(
+            NewtonDiagnostics(**cast("dict[str, Any]", row)) for row in trace
+        )
+        return replace(result, diagnostics=replace(result.diagnostics, newton=stages))
+
+    return measured
+
+
+@_with_diagnostics
 def fit_model(
     *,
     ensemble: Ensemble = Ensemble.GRAND_CANONICAL,

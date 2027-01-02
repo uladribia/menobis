@@ -33,6 +33,8 @@ nav:
       - Notation: science/notation.md
       - Event families ME, B, W: science/event-families.md
       - Constraints: science/constraints.md
+      - Grand-canonical fitting: decisions/joint-grandcanonical.md
+      - Binomial boundaries: decisions/binomial-boundaries.md
       - Ensembles: science/ensembles.md
       - Ensemble equivalence: science/ensemble-equivalence.md
       - Filtering statistics: science/filtering.md

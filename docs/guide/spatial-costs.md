@@ -60,8 +60,11 @@ if not fit.converged:
     raise RuntimeError(fit.status)
 ```
 
-Expected strengths and expected total cost are matched; the fitted `gamma`
-minimizes the cost residual. Sampling uses the fitted multipliers:
+The [Newton solver](../decisions/joint-grandcanonical.md) adjusts both
+strength sequences and the cost multiplier together. Positive and negative
+values of `gamma` are possible. With frozen pairs, the residual target
+excludes their cost. W limits each trial using only unrestricted pairs.
+Sampling uses the fitted multipliers.
 
 ```python
 from menobis.models import Constraint, Ensemble, ModelFamily

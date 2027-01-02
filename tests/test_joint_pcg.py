@@ -185,3 +185,54 @@ def test_masked_w_strength_moments(layers: int) -> None:
     ]:
         assert np.all(np.abs(expected - target) <= 1e-7 * np.maximum(1, target))
     _check_draws("w", "strength", fit, net, c)
+
+
+@pytest.mark.parametrize(
+    ("family", "layers"), [("me", 1), ("b", 1), ("w", 1), ("w", 4)]
+)
+@pytest.mark.parametrize(
+    ("constraint", "fraction"),
+    [
+        ("strength-cost", 0.0),
+        ("strength-cost", 0.2),
+        ("strength", 0.0),
+        ("degree-events", 0.0),
+        ("edges-events", 0.0),
+    ],
+)
+def test_newton_stages_on_dense_witness(
+    family: str, layers: int, constraint: str, fraction: float
+) -> None:
+    """Check moments at 1e-7, then sample the recovered law with 5% noise."""
+    from benchmarks.cli import _compute_precision, _fit_case
+
+    net = generate_pa_geographic_network(
+        10, average_degree=6.0, events_per_edge=8.0, seed=12, self_loops=False
+    )
+    c = derive_synthetic_constraints(net)
+    fit = _fit_case(
+        family,
+        constraint,
+        net,
+        c,
+        self_loops=False,
+        tolerance=1e-7,
+        layers=layers,
+        known_fraction=fraction,
+        seed=12,
+    )
+    assert fit.converged
+    assert _compute_precision(fit, constraint, c, net, self_loops=False)["certified"]
+    stages = fit.diagnostics.newton
+    scalar = constraint in ("edges-events", "degree-events")
+    count = int(constraint != "edges-events") + int(
+        scalar and (family, layers) != ("w", 1)
+    )
+    assert len(stages) == count
+    for stage in stages:
+        assert stage.termination == "Converged"
+        assert stage.residual <= 1e-7
+        assert stage.min_domain_margin is None or stage.min_domain_margin > 0
+    if constraint == "strength-cost" and family == "w":
+        assert stages[0].min_domain_margin > 0
+    _check_draws(family, constraint, fit, net, c)

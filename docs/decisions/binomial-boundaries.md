@@ -21,10 +21,10 @@ a pair. The empty tuple means the entire fit is interior. The extra space
 is linear in the number of nodes. For degree-events the probability describes
 presence, and the positive count follows its separate conditional law.
 
-For the free subproblem, update one log multiplier at a time with bracketed
-Newton steps. The slope of its expected total is the sum of M p (1-p)
-over free pairs. Test the original outgoing and incoming totals before
-reporting convergence. A fully determined fit takes zero Newton sweeps.
+Fit all remaining log multipliers with [Newton-CG](joint-grandcanonical.md).
+Each free pair contributes variance M p (1-p) to its two diagonal entries
+and their cross term. Check each free margin at the original absolute
+tolerance. A fully determined fit takes zero Newton steps.
 
 ## Reproduction
 
