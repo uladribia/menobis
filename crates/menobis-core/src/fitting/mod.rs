@@ -5,6 +5,7 @@ pub mod b_lbfgs;
 pub mod compact;
 pub mod edges_events;
 mod joint;
+pub mod joint_profile;
 pub mod me;
 pub mod me_lbfgs;
 pub mod partial;
