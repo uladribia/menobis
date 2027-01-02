@@ -46,6 +46,11 @@ uv run python -m benchmarks matrix --no-self-loops \
 A documentation test guards that the preset expands to 72 cells while the
 preset remains unchanged.
 
+## Grand-canonical fitting
+
+See [the 1,008 fits at N=1000](grandcanonical-n1000.md) for the matrix,
+per-case measurements, model coverage and reproduction commands.
+
 ## The E2E command
 
 The `all` command runs the full generate → fit → sample → filter-FPR

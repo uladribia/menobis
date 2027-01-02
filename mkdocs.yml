@@ -43,6 +43,7 @@ nav:
   - Performance and validation:
       - Practical scaling: performance/scaling.md
       - Benchmarks: performance/benchmarks.md
+      - Grand-canonical results: performance/grandcanonical-n1000.md
       - MCMC diagnostics: performance/mcmc-diagnostics.md
       - Validation: performance/validation.md
 
