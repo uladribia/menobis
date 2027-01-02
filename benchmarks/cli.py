@@ -824,14 +824,14 @@ def micro_command(
     regimes: Annotated[
         str, typer.Option("--regime", help="Comma-separated regimes: sparse,dense.")
     ] = "sparse,dense",
-    constraint: Annotated[
+    constraints: Annotated[
         str,
         typer.Option(
-            "--constraint",
-            help="Microcanonical constraint: edges-events, degree-events, strength, "
-            "strength-degree, or strength-cost.",
+            "--constraints",
+            help="Comma-separated microcanonical constraints: edges-events, "
+            "degree-events, strength, strength-degree, strength-cost, strength-edges.",
         ),
-    ] = "edges-events",
+    ] = "edges-events,degree-events,strength,strength-degree,strength-cost,strength-edges",
     known_pairs: Annotated[
         str, typer.Option("--known-pairs", help="Comma-separated fixed-pair fractions.")
     ] = "0.0,0.05",
@@ -885,25 +885,13 @@ def micro_command(
         bool, typer.Option("--json", help="Print JSON to stdout.")
     ] = False,
 ) -> None:
-    """Benchmark the microcanonical fixed-(E,T), fixed-(k,T), fixed-(s,k), or fixed-strength samplers.
+    """Benchmark the complete microcanonical route suite.
 
-    For each family and regime, derives feasible constraints from a synthetic
-    PA-geographic network and samples the microcanonical model directly (no fitting),
-    with and without fixed pairs.  Use --constraint edges-events, degree-events,
-    strength-degree, strength, or strength-cost.
+    For each family, regime, known-pair fraction, and constraint, derives
+    feasible constraints from a synthetic PA-geographic network and samples
+    the microcanonical model directly (no fitting).
     """
-    if constraint not in (
-        "edges-events",
-        "degree-events",
-        "strength",
-        "strength-degree",
-        "strength-cost",
-    ):
-        msg = (
-            f"unsupported constraint: {constraint!r}, expected edges-events, "
-            "degree-events, strength, strength-degree, or strength-cost"
-        )
-        raise typer.BadParameter(msg)
+    constraint_list = tuple(_parse_tokens(constraints, CONSTRAINTS, "constraint"))
     rows: list[BenchmarkRow] = []
     _print_header()
 
@@ -979,270 +967,319 @@ def micro_command(
                     )
                     total_cost = float(np.sum(edges.occ_num.astype(np.float64) * dists))
 
-                    def _sample_micro(
-                        _family=family,
-                        _layers=layers,
-                        _e=e_total,
-                        _t=t_total,
-                        _known=known,
-                        _sl=self_loops,
-                        _seed=seed,
-                        _constraint=constraint,
-                        _out_deg=out_deg,
-                        _in_deg=in_deg,
-                        _burn_in=burn_in_sweeps,
-                        _sample_sweeps=sweeps_per_sample,
-                        _node_count=node_count,
-                        _out_str=out_str,
-                        _in_str=in_str,
-                        _net=net,
-                        _total_cost=total_cost,
-                    ):
-                        if _constraint == "edges-events":
-                            kwargs: dict[str, Any] = {
-                                "ensemble": Ensemble.MICROCANONICAL,
-                                "family": _FAMILY_MAP[_family],
-                                "constraint": Constraint.EDGES_EVENTS,
-                                "node_count": _node_count,
-                                "total_events": _t,
-                                "target_edges": _e,
-                                "self_loops": _sl,
-                                "seed": _seed,
-                            }
-                            if _family in ("b", "w"):
-                                kwargs["layers"] = _layers
-                            if _known is not None:
-                                kwargs["known_source"] = _known[0]
-                                kwargs["known_target"] = _known[1]
-                                kwargs["known_occnum"] = _known[2]
-                        elif _constraint == "degree-events":
-                            kwargs = {
-                                "ensemble": Ensemble.MICROCANONICAL,
-                                "family": _FAMILY_MAP[_family],
-                                "constraint": Constraint.DEGREE_EVENTS,
-                                "degree_out": _out_deg,
-                                "degree_in": _in_deg,
-                                "total_events": _t,
-                                "self_loops": _sl,
-                                "seed": _seed,
-                                "burn_in_sweeps": _burn_in,
-                                "sweeps_per_sample": _sample_sweeps,
-                            }
-                            if _family in ("b", "w"):
-                                kwargs["layers"] = _layers
-                            if _known is not None:
-                                kwargs["known_source"] = _known[0]
-                                kwargs["known_target"] = _known[1]
-                                kwargs["known_occnum"] = _known[2]
-                        elif _constraint == "strength":
-                            kwargs = {
-                                "ensemble": Ensemble.MICROCANONICAL,
-                                "family": _FAMILY_MAP[_family],
-                                "constraint": Constraint.STRENGTH,
-                                "strength_out": _out_str,
-                                "strength_in": _in_str,
-                                "self_loops": _sl,
-                                "seed": _seed,
-                                "burn_in_sweeps": _burn_in,
-                                "sweeps_per_sample": _sample_sweeps,
-                            }
-                            if _family in ("b", "w"):
-                                kwargs["layers"] = _layers
-                            if _known is not None:
-                                kwargs["known_source"] = _known[0]
-                                kwargs["known_target"] = _known[1]
-                                kwargs["known_occnum"] = _known[2]
-                        elif _constraint == "strength-degree":
-                            # Fixed-(s,k): extras-first constructor + exact
-                            # degree-fiber trace (no fit).
-                            kwargs = {
-                                "ensemble": Ensemble.MICROCANONICAL,
-                                "family": _FAMILY_MAP[_family],
-                                "constraint": Constraint.STRENGTH_DEGREE,
-                                "strength_out": _out_str,
-                                "strength_in": _in_str,
-                                "degree_out": _out_deg,
-                                "degree_in": _in_deg,
-                                "self_loops": _sl,
-                                "seed": _seed,
-                                "burn_in_sweeps": _burn_in,
-                                "sweeps_per_sample": _sample_sweeps,
-                            }
-                            if _family in ("b", "w"):
-                                kwargs["layers"] = _layers
-                            if _known is not None:
-                                kwargs["known_source"] = _known[0]
-                                kwargs["known_target"] = _known[1]
-                                kwargs["known_occnum"] = _known[2]
-                        elif _constraint == "strength-cost":
-                            # Observed total cost from the synthetic network.
-                            kwargs = {
-                                "ensemble": Ensemble.MICROCANONICAL,
-                                "family": _FAMILY_MAP[_family],
-                                "constraint": Constraint.STRENGTH_COST,
-                                "strength_out": _out_str,
-                                "strength_in": _in_str,
-                                "coord_x": _net.x,
-                                "coord_y": _net.y,
-                                "target_cost": _total_cost,
-                                "self_loops": _sl,
-                                "seed": _seed,
-                                "burn_in_sweeps": _burn_in,
-                                "sweeps_per_sample": _sample_sweeps,
-                                "adaptation_sweeps": fit_adaptation_sweeps,
-                                "estimation_sweeps": fit_estimation_sweeps,
-                                "samples_per_iteration": fit_samples_per_iteration,
-                                "max_iterations": fit_max_iterations,
-                                "absolute_cost_tolerance": fit_cost_tolerance,
-                                "relative_cost_tolerance": fit_cost_tolerance,
-                                "confidence_multiplier": 2.09,
-                                "batch_count": fit_batch_count,
-                            }
-                            if _family in ("b", "w"):
-                                kwargs["layers"] = _layers
-                            if _known is not None:
-                                kwargs["known_source"] = _known[0]
-                                kwargs["known_target"] = _known[1]
-                                kwargs["known_occnum"] = _known[2]
-                        if _constraint == "strength-cost":
-                            # Use the detailed route to capture gamma-fit
-                            # diagnostics.
-                            detailed = sample_model_detailed(**kwargs)
-                            return detailed.edges, detailed.diagnostics
-                        return sample_model(**kwargs), None
+                    for constraint in constraint_list:
 
-                    try:
-                        (sample, sc_diag), m = _measure(
-                            _sample_micro, track_memory=not no_memory
-                        )
-                    except Exception as exc:  # noqa: BLE001 - benchmark reports failures
-                        rows.append(
-                            BenchmarkRow(
-                                stage="microcanonical-sample",
-                                node_count=node_count,
-                                family=family,
-                                constraint=constraint,
-                                self_loops=self_loops,
-                                regime=regime,
-                                known_pair_fraction=kp_fraction,
-                                wall_seconds=0.0,
-                                cpu_seconds=0.0,
-                                parallel_factor=1.0,
-                                memory_python_peak_mb=0.0,
-                                memory_rss_peak_mb=0.0,
-                                sampled_edges=None,
-                                status="error",
-                                message=f"failed: {exc}",
+                        def _sample_micro(
+                            _family=family,
+                            _layers=layers,
+                            _e=e_total,
+                            _t=t_total,
+                            _known=known,
+                            _sl=self_loops,
+                            _seed=seed,
+                            _constraint=constraint,
+                            _out_deg=out_deg,
+                            _in_deg=in_deg,
+                            _burn_in=burn_in_sweeps,
+                            _sample_sweeps=sweeps_per_sample,
+                            _node_count=node_count,
+                            _out_str=out_str,
+                            _in_str=in_str,
+                            _net=net,
+                            _total_cost=total_cost,
+                        ):
+                            if _constraint == "edges-events":
+                                kwargs: dict[str, Any] = {
+                                    "ensemble": Ensemble.MICROCANONICAL,
+                                    "family": _FAMILY_MAP[_family],
+                                    "constraint": Constraint.EDGES_EVENTS,
+                                    "node_count": _node_count,
+                                    "total_events": _t,
+                                    "target_edges": _e,
+                                    "self_loops": _sl,
+                                    "seed": _seed,
+                                }
+                                if _family in ("b", "w"):
+                                    kwargs["layers"] = _layers
+                                if _known is not None:
+                                    kwargs["known_source"] = _known[0]
+                                    kwargs["known_target"] = _known[1]
+                                    kwargs["known_occnum"] = _known[2]
+                            elif _constraint == "degree-events":
+                                kwargs = {
+                                    "ensemble": Ensemble.MICROCANONICAL,
+                                    "family": _FAMILY_MAP[_family],
+                                    "constraint": Constraint.DEGREE_EVENTS,
+                                    "degree_out": _out_deg,
+                                    "degree_in": _in_deg,
+                                    "total_events": _t,
+                                    "self_loops": _sl,
+                                    "seed": _seed,
+                                    "burn_in_sweeps": _burn_in,
+                                    "sweeps_per_sample": _sample_sweeps,
+                                }
+                                if _family in ("b", "w"):
+                                    kwargs["layers"] = _layers
+                                if _known is not None:
+                                    kwargs["known_source"] = _known[0]
+                                    kwargs["known_target"] = _known[1]
+                                    kwargs["known_occnum"] = _known[2]
+                            elif _constraint == "strength":
+                                kwargs = {
+                                    "ensemble": Ensemble.MICROCANONICAL,
+                                    "family": _FAMILY_MAP[_family],
+                                    "constraint": Constraint.STRENGTH,
+                                    "strength_out": _out_str,
+                                    "strength_in": _in_str,
+                                    "self_loops": _sl,
+                                    "seed": _seed,
+                                    "burn_in_sweeps": _burn_in,
+                                    "sweeps_per_sample": _sample_sweeps,
+                                }
+                                if _family in ("b", "w"):
+                                    kwargs["layers"] = _layers
+                                if _known is not None:
+                                    kwargs["known_source"] = _known[0]
+                                    kwargs["known_target"] = _known[1]
+                                    kwargs["known_occnum"] = _known[2]
+                            elif _constraint == "strength-degree":
+                                # Fixed-(s,k): extras-first constructor + exact
+                                # degree-fiber trace (no fit).
+                                kwargs = {
+                                    "ensemble": Ensemble.MICROCANONICAL,
+                                    "family": _FAMILY_MAP[_family],
+                                    "constraint": Constraint.STRENGTH_DEGREE,
+                                    "strength_out": _out_str,
+                                    "strength_in": _in_str,
+                                    "degree_out": _out_deg,
+                                    "degree_in": _in_deg,
+                                    "self_loops": _sl,
+                                    "seed": _seed,
+                                    "burn_in_sweeps": _burn_in,
+                                    "sweeps_per_sample": _sample_sweeps,
+                                }
+                                if _family in ("b", "w"):
+                                    kwargs["layers"] = _layers
+                                if _known is not None:
+                                    kwargs["known_source"] = _known[0]
+                                    kwargs["known_target"] = _known[1]
+                                    kwargs["known_occnum"] = _known[2]
+                            elif _constraint == "strength-edges":
+                                kwargs = {
+                                    "ensemble": Ensemble.MICROCANONICAL,
+                                    "family": _FAMILY_MAP[_family],
+                                    "constraint": Constraint.STRENGTH_EDGES,
+                                    "strength_out": _out_str,
+                                    "strength_in": _in_str,
+                                    "target_edges": _e,
+                                    "self_loops": _sl,
+                                    "seed": _seed,
+                                    "burn_in_sweeps": _burn_in,
+                                    "sweeps_per_sample": _sample_sweeps,
+                                }
+                                if _family in ("b", "w"):
+                                    kwargs["layers"] = _layers
+                                if _known is not None:
+                                    kwargs["known_source"] = _known[0]
+                                    kwargs["known_target"] = _known[1]
+                                    kwargs["known_occnum"] = _known[2]
+                            elif _constraint == "strength-cost":
+                                # Observed total cost from the synthetic network.
+                                kwargs = {
+                                    "ensemble": Ensemble.MICROCANONICAL,
+                                    "family": _FAMILY_MAP[_family],
+                                    "constraint": Constraint.STRENGTH_COST,
+                                    "strength_out": _out_str,
+                                    "strength_in": _in_str,
+                                    "coord_x": _net.x,
+                                    "coord_y": _net.y,
+                                    "target_cost": _total_cost,
+                                    "self_loops": _sl,
+                                    "seed": _seed,
+                                    "burn_in_sweeps": _burn_in,
+                                    "sweeps_per_sample": _sample_sweeps,
+                                    "adaptation_sweeps": fit_adaptation_sweeps,
+                                    "estimation_sweeps": fit_estimation_sweeps,
+                                    "samples_per_iteration": fit_samples_per_iteration,
+                                    "max_iterations": fit_max_iterations,
+                                    "absolute_cost_tolerance": fit_cost_tolerance,
+                                    "relative_cost_tolerance": fit_cost_tolerance,
+                                    "confidence_multiplier": 2.09,
+                                    "batch_count": fit_batch_count,
+                                }
+                                if _family in ("b", "w"):
+                                    kwargs["layers"] = _layers
+                                if _known is not None:
+                                    kwargs["known_source"] = _known[0]
+                                    kwargs["known_target"] = _known[1]
+                                    kwargs["known_occnum"] = _known[2]
+                            if _constraint == "strength-cost":
+                                # Use the detailed route to capture gamma-fit
+                                # diagnostics.
+                                detailed = sample_model_detailed(**kwargs)
+                                return detailed.edges, detailed.diagnostics
+                            return sample_model(**kwargs), None
+
+                        try:
+                            (sample, sc_diag), m = _measure(
+                                _sample_micro, track_memory=not no_memory
                             )
-                        )
-                        typer.echo(f"ERROR {family}/{regime}: {exc}", err=True)
-                        continue
-
-                    ok = sample.num_edges == e_total and sample.total_events == t_total
-                    if constraint == "degree-events":
-                        # Verify exact out/in degree recovery
-                        out_s = np.zeros(node_count, dtype=np.uint64)
-                        in_s = np.zeros(node_count, dtype=np.uint64)
-                        for s, t in zip(sample.source, sample.target, strict=True):
-                            out_s[int(s)] += 1
-                            in_s[int(t)] += 1
-                        ok = ok and bool(
-                            (out_s == out_deg).all() and (in_s == in_deg).all()
-                        )
-                    if constraint == "strength-degree":
-                        # Fixed-(s,k): exact strengths AND exact degrees.
-                        out_s = np.zeros(node_count, dtype=np.uint64)
-                        in_s = np.zeros(node_count, dtype=np.uint64)
-                        for s, t, w in zip(
-                            sample.source, sample.target, sample.occ_num, strict=True
-                        ):
-                            out_s[int(s)] += int(w)
-                            in_s[int(t)] += int(w)
-                        ok = ok and bool(
-                            (out_s == out_str).all() and (in_s == in_str).all()
-                        )
-                        out_k = np.zeros(node_count, dtype=np.uint64)
-                        in_k = np.zeros(node_count, dtype=np.uint64)
-                        for s, t in zip(sample.source, sample.target, strict=True):
-                            out_k[int(s)] += 1
-                            in_k[int(t)] += 1
-                        ok = ok and bool(
-                            (out_k == out_deg).all() and (in_k == in_deg).all()
-                        )
-                    if constraint in ("strength", "strength-cost"):
-                        # Strength case: edge count is not fixed; only total
-                        # occupation (T = sum of strengths) and the exact
-                        # out/in strength sequences are constrained.
-                        out_s = np.zeros(node_count, dtype=np.uint64)
-                        in_s = np.zeros(node_count, dtype=np.uint64)
-                        for s, t, w in zip(
-                            sample.source, sample.target, sample.occ_num, strict=True
-                        ):
-                            out_s[int(s)] += int(w)
-                            in_s[int(t)] += int(w)
-                        ok = sample.total_events == t_total and bool(
-                            (out_s == out_str).all() and (in_s == in_str).all()
-                        )
-                        if constraint == "strength-cost":
-                            # Report sampled cost vs target.  Cost of an edge
-                            # is the Euclidean distance between its endpoints.
-                            src_idx = sample.source.astype(np.int64)
-                            tgt_idx = sample.target.astype(np.int64)
-                            sampled_cost = float(
-                                np.sum(
-                                    sample.occ_num.astype(np.float64)
-                                    * np.hypot(
-                                        net.x[src_idx] - net.x[tgt_idx],
-                                        net.y[src_idx] - net.y[tgt_idx],
-                                    )
+                        except Exception as exc:  # noqa: BLE001 - benchmark reports failures
+                            rows.append(
+                                BenchmarkRow(
+                                    stage="microcanonical-sample",
+                                    node_count=node_count,
+                                    family=family,
+                                    constraint=constraint,
+                                    self_loops=self_loops,
+                                    regime=regime,
+                                    known_pair_fraction=kp_fraction,
+                                    wall_seconds=0.0,
+                                    cpu_seconds=0.0,
+                                    parallel_factor=1.0,
+                                    memory_python_peak_mb=0.0,
+                                    memory_rss_peak_mb=0.0,
+                                    sampled_edges=None,
+                                    status="error",
+                                    message=f"failed: {exc}",
                                 )
                             )
+                            typer.echo(f"ERROR {family}/{regime}: {exc}", err=True)
+                            continue
+
+                        ok = (
+                            sample.num_edges == e_total
+                            and sample.total_events == t_total
+                        )
+                        if constraint == "degree-events":
+                            # Verify exact out/in degree recovery
+                            out_s = np.zeros(node_count, dtype=np.uint64)
+                            in_s = np.zeros(node_count, dtype=np.uint64)
+                            for s, t in zip(sample.source, sample.target, strict=True):
+                                out_s[int(s)] += 1
+                                in_s[int(t)] += 1
                             ok = ok and bool(
-                                abs(sampled_cost - total_cost)
-                                <= 5.0 * fit_cost_tolerance * max(total_cost, 1.0)
+                                (out_s == out_deg).all() and (in_s == in_deg).all()
                             )
-                    row_kwargs: dict[str, Any] = {
-                        "stage": "microcanonical-sample",
-                        "node_count": node_count,
-                        "family": family,
-                        "constraint": constraint,
-                        "self_loops": self_loops,
-                        "regime": regime,
-                        "known_pair_fraction": kp_fraction,
-                        "wall_seconds": m.wall_seconds,
-                        "cpu_seconds": m.cpu_seconds,
-                        "parallel_factor": m.parallel_factor,
-                        "memory_python_peak_mb": m.memory_python_peak_mb,
-                        "memory_rss_peak_mb": m.memory_rss_peak_mb,
-                        "sampled_edges": sample.num_edges,
-                        "status": "ok" if ok else "error",
-                        "message": (
-                            f"exact_E={sample.num_edges} exact_T={sample.total_events} "
-                            f"layers={layers}"
-                        ),
-                    }
-                    if sc_diag is not None:
-                        row_kwargs.update(
-                            {
-                                "gamma": sc_diag.gamma,
-                                "expected_cost": sc_diag.expected_cost,
-                                "expected_cost_se": sc_diag.expected_cost_standard_error,
-                                "observed_cost": sc_diag.observed_cost,
-                                "cost_err": sc_diag.cost_residual,
-                                "gamma_converged": sc_diag.converged,
-                                "gamma_iterations": sc_diag.iterations,
-                            }
-                        )
-                        row_kwargs["message"] += (
-                            f" gamma={sc_diag.gamma:.4f} "
-                            f"exp_cost={sc_diag.expected_cost:.3f} "
-                            f"resid={sc_diag.cost_residual:.3f}"
-                        )
-                    rows.append(BenchmarkRow(**row_kwargs))
-                    if ok:
-                        typer.echo(_format_row(rows[-1]), err=True)
-                    else:
-                        typer.echo(f"ERROR {family}/{regime}: E,T mismatch", err=True)
+                        if constraint == "strength-degree":
+                            # Fixed-(s,k): exact strengths AND exact degrees.
+                            out_s = np.zeros(node_count, dtype=np.uint64)
+                            in_s = np.zeros(node_count, dtype=np.uint64)
+                            for s, t, w in zip(
+                                sample.source,
+                                sample.target,
+                                sample.occ_num,
+                                strict=True,
+                            ):
+                                out_s[int(s)] += int(w)
+                                in_s[int(t)] += int(w)
+                            ok = ok and bool(
+                                (out_s == out_str).all() and (in_s == in_str).all()
+                            )
+                            out_k = np.zeros(node_count, dtype=np.uint64)
+                            in_k = np.zeros(node_count, dtype=np.uint64)
+                            for s, t in zip(sample.source, sample.target, strict=True):
+                                out_k[int(s)] += 1
+                                in_k[int(t)] += 1
+                            ok = ok and bool(
+                                (out_k == out_deg).all() and (in_k == in_deg).all()
+                            )
+                        if constraint == "strength-edges":
+                            out_s = np.zeros(node_count, dtype=np.uint64)
+                            in_s = np.zeros(node_count, dtype=np.uint64)
+                            for s, t, w in zip(
+                                sample.source,
+                                sample.target,
+                                sample.occ_num,
+                                strict=True,
+                            ):
+                                out_s[int(s)] += int(w)
+                                in_s[int(t)] += int(w)
+                            ok = (
+                                sample.num_edges == e_total
+                                and sample.total_events == t_total
+                                and bool((out_s == out_str).all())
+                                and bool((in_s == in_str).all())
+                            )
+                        if constraint in ("strength", "strength-cost"):
+                            # Strength case: edge count is not fixed; only total
+                            # occupation (T = sum of strengths) and the exact
+                            # out/in strength sequences are constrained.
+                            out_s = np.zeros(node_count, dtype=np.uint64)
+                            in_s = np.zeros(node_count, dtype=np.uint64)
+                            for s, t, w in zip(
+                                sample.source,
+                                sample.target,
+                                sample.occ_num,
+                                strict=True,
+                            ):
+                                out_s[int(s)] += int(w)
+                                in_s[int(t)] += int(w)
+                            ok = sample.total_events == t_total and bool(
+                                (out_s == out_str).all() and (in_s == in_str).all()
+                            )
+                            if constraint == "strength-cost":
+                                # Report sampled cost vs target.  Cost of an edge
+                                # is the Euclidean distance between its endpoints.
+                                src_idx = sample.source.astype(np.int64)
+                                tgt_idx = sample.target.astype(np.int64)
+                                sampled_cost = float(
+                                    np.sum(
+                                        sample.occ_num.astype(np.float64)
+                                        * np.hypot(
+                                            net.x[src_idx] - net.x[tgt_idx],
+                                            net.y[src_idx] - net.y[tgt_idx],
+                                        )
+                                    )
+                                )
+                                ok = ok and bool(
+                                    abs(sampled_cost - total_cost)
+                                    <= 5.0 * fit_cost_tolerance * max(total_cost, 1.0)
+                                )
+                        row_kwargs: dict[str, Any] = {
+                            "stage": "microcanonical-sample",
+                            "node_count": node_count,
+                            "family": family,
+                            "constraint": constraint,
+                            "self_loops": self_loops,
+                            "regime": regime,
+                            "known_pair_fraction": kp_fraction,
+                            "wall_seconds": m.wall_seconds,
+                            "cpu_seconds": m.cpu_seconds,
+                            "parallel_factor": m.parallel_factor,
+                            "memory_python_peak_mb": m.memory_python_peak_mb,
+                            "memory_rss_peak_mb": m.memory_rss_peak_mb,
+                            "sampled_edges": sample.num_edges,
+                            "status": "ok" if ok else "error",
+                            "message": (
+                                f"exact_E={sample.num_edges} exact_T={sample.total_events} "
+                                f"layers={layers}"
+                            ),
+                        }
+                        if sc_diag is not None:
+                            row_kwargs.update(
+                                {
+                                    "gamma": sc_diag.gamma,
+                                    "expected_cost": sc_diag.expected_cost,
+                                    "expected_cost_se": sc_diag.expected_cost_standard_error,
+                                    "observed_cost": sc_diag.observed_cost,
+                                    "cost_err": sc_diag.cost_residual,
+                                    "gamma_converged": sc_diag.converged,
+                                    "gamma_iterations": sc_diag.iterations,
+                                }
+                            )
+                            row_kwargs["message"] += (
+                                f" gamma={sc_diag.gamma:.4f} "
+                                f"exp_cost={sc_diag.expected_cost:.3f} "
+                                f"resid={sc_diag.cost_residual:.3f}"
+                            )
+                        rows.append(BenchmarkRow(**row_kwargs))
+                        if ok:
+                            typer.echo(_format_row(rows[-1]), err=True)
+                        else:
+                            typer.echo(
+                                f"ERROR {family}/{regime}: E,T mismatch", err=True
+                            )
 
     _save_and_display(rows, output, output_json)
 

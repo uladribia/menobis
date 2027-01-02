@@ -91,3 +91,37 @@ def test_benchmark_cli_compare_subcommand() -> None:
         ],
     )
     assert result.exit_code == 0, result.output
+
+
+def test_benchmark_cli_micro_full_suite(tmp_path: Path) -> None:
+    """The micro benchmark covers every microcanonical constraint."""
+    output = tmp_path / "micro.json"
+    result = CliRunner().invoke(
+        app,
+        [
+            "micro",
+            "--nodes",
+            "12",
+            "--families",
+            "me",
+            "--regime",
+            "sparse",
+            "--constraints",
+            "strength,strength-edges,degree-events,edges-events",
+            "--known-pairs",
+            "0.0,0.05",
+            "--no-memory",
+            "--output",
+            str(output),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    rows = json.loads(output.read_text())
+    constraints = {row["constraint"] for row in rows}
+    assert constraints == {
+        "strength",
+        "strength-edges",
+        "degree-events",
+        "edges-events",
+    }
+    assert all(row["status"] == "ok" for row in rows)
