@@ -155,6 +155,10 @@ impl CompactModel {
         (draw.sources, draw.targets, draw.occ_nums)
     }
 
+    fn event_parameters(&self) -> (Option<f64>, f64, f64) {
+        self.fit.event_parameters()
+    }
+
     fn intensities(&self, start: usize, end: usize) -> PyResult<(Vec<u64>, Vec<u64>, Vec<f64>)> {
         if start > end || end > self.fit.x.len() {
             return Err(PyValueError::new_err("invalid row bounds"));
@@ -223,6 +227,65 @@ pub(crate) fn fit_compact(
         max_iterations: budget,
     };
     let fit = compact::fit(law, strengths, degrees, edges, cost, coords, known, opts)
+        .map_err(PyValueError::new_err)?;
+    Ok(CompactModel { fit })
+}
+
+fn occupation_law(name: &str, layers: u32) -> PyResult<OccupationFamily> {
+    match name {
+        "poisson" => Ok(OccupationFamily::Poisson),
+        "binomial" => Ok(OccupationFamily::Binomial(layers)),
+        "geometric" => Ok(OccupationFamily::Geometric),
+        "negative_binomial" => Ok(OccupationFamily::NegativeBinomial(layers)),
+        _ => Err(PyValueError::new_err("unknown occupation family")),
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature=(name, layers, degrees, total_events, known, loops, tolerance, budget))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fit_compact_degree_events(
+    name: &str,
+    layers: u32,
+    degrees: Vec<f64>,
+    total_events: u64,
+    known: Vec<(usize, usize, u64)>,
+    loops: bool,
+    tolerance: f64,
+    budget: usize,
+) -> PyResult<CompactModel> {
+    let law = occupation_law(name, layers)?;
+    let opts = CostFitOptions {
+        self_loops: loops,
+        tolerance,
+        max_iterations: budget,
+    };
+    let fit = compact::fit_degree_events(law, degrees, total_events, known, opts)
+        .map_err(PyValueError::new_err)?;
+    Ok(CompactModel { fit })
+}
+
+#[pyfunction]
+#[pyo3(signature=(name, layers, node_count, total_edges, total_events, known, loops, tolerance, budget))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fit_compact_edges_events(
+    name: &str,
+    layers: u32,
+    node_count: usize,
+    total_edges: f64,
+    total_events: u64,
+    known: Vec<(usize, usize, u64)>,
+    loops: bool,
+    tolerance: f64,
+    budget: usize,
+) -> PyResult<CompactModel> {
+    let law = occupation_law(name, layers)?;
+    let opts = CostFitOptions {
+        self_loops: loops,
+        tolerance,
+        max_iterations: budget,
+    };
+    let fit = compact::fit_edges_events(law, node_count, total_edges, total_events, known, opts)
         .map_err(PyValueError::new_err)?;
     Ok(CompactModel { fit })
 }

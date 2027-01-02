@@ -8,6 +8,21 @@ use crate::distribution::{OccupationFamily as Law, PairDistribution as Dist};
 use crate::pairs::{CandidateSupport, PairDistributionProvider};
 use std::collections::HashMap;
 
+#[derive(Clone, Copy, Debug)]
+pub enum EventMode {
+    /// Residual degree sequence with a shared positive conditional mean.
+    Degree {
+        positive_rate: f64,
+        positive_mean: f64,
+    },
+    /// Residual global (E, T) constraints on the free pairs.
+    Edges {
+        occupation: f64,
+        positive_rate: f64,
+        positive_mean: f64,
+    },
+}
+
 pub struct CompactFit {
     pub x: Vec<f64>,
     pub y: Vec<f64>,
@@ -25,6 +40,7 @@ pub struct CompactFit {
     loops: bool,
     fixed: HashMap<(usize, usize), u64>,
     coords: Option<(Vec<f64>, Vec<f64>)>,
+    event_mode: Option<EventMode>,
 }
 
 fn binary(p: f64, count: u32) -> Dist {
@@ -49,6 +65,20 @@ impl PairDistributionProvider for CompactFit {
         }
         if let Some(&t) = self.fixed.get(&(i, j)) {
             return Some(Dist::Fixed(t));
+        }
+        if let Some(mode) = self.event_mode {
+            return Some(match mode {
+                EventMode::Degree { positive_rate, .. } => {
+                    let z = self.x[i] * self.y[j];
+                    let occupation = if z.is_finite() { z / (1. + z) } else { 1. };
+                    self.law.zip_distribution(occupation, positive_rate)
+                }
+                EventMode::Edges {
+                    occupation,
+                    positive_rate,
+                    ..
+                } => self.law.zip_distribution(occupation, positive_rate),
+            });
         }
         let fixed = b::fixed_probability(&self.boundary, self.x.len(), i, j);
         if self.constant_weight > 0 {
@@ -211,6 +241,7 @@ pub fn fit(
         loops: opts.self_loops,
         fixed,
         coords,
+        event_mode: None,
     };
     if s.iter().chain(&k).any(|&v| v < 0.) || cost.is_some_and(|v| !v.is_finite() || v < -tol) {
         return Err("infeasible: known pair contributions exceed observed constraints");
@@ -406,4 +437,232 @@ pub fn fit(
         && err_e.abs() <= tol * edges.unwrap_or(1.).max(1.)
         && err_c.abs() <= tol * cost.unwrap_or(1.).max(1.);
     Ok(out)
+}
+
+impl CompactFit {
+    /// Return `(positive_rate, occupation, positive_mean)` for event modes.
+    pub fn event_parameters(&self) -> (Option<f64>, f64, f64) {
+        match self.event_mode {
+            None => (None, 0., 0.),
+            Some(EventMode::Degree {
+                positive_rate,
+                positive_mean,
+            }) => (Some(positive_rate), 0., positive_mean),
+            Some(EventMode::Edges {
+                occupation,
+                positive_rate,
+                positive_mean,
+            }) => (Some(positive_rate), occupation, positive_mean),
+        }
+    }
+}
+
+struct ResidualKnown {
+    fixed: HashMap<(usize, usize), u64>,
+    mask: PairMask,
+    degree_fixed: Vec<f64>,
+    events_fixed: u64,
+    positive_fixed: f64,
+}
+
+fn residualize_known(
+    n: usize,
+    known: Vec<(usize, usize, u64)>,
+    law: Law,
+    opts: &CostFitOptions,
+    track_degrees: bool,
+) -> Result<ResidualKnown, &'static str> {
+    let mut fixed = HashMap::new();
+    let (mut src, mut dst) = (Vec::new(), Vec::new());
+    let mut degree_fixed = vec![0.; 2 * n];
+    let mut events_fixed = 0_u64;
+    let mut positive_fixed = 0_f64;
+    for (i, j, t) in known {
+        if i >= n || j >= n || (!opts.self_loops && i == j) || fixed.insert((i, j), t).is_some() {
+            return Err("invalid or duplicate fixed pair");
+        }
+        if !law.validate_occnum(t) {
+            return Err("infeasible fixed occupation above layer capacity");
+        }
+        src.push(i as u64);
+        dst.push(j as u64);
+        if t > 0 {
+            if track_degrees {
+                degree_fixed[i] += 1.;
+                degree_fixed[n + j] += 1.;
+            }
+            events_fixed += t;
+            positive_fixed += 1.;
+        }
+    }
+    let mask = PairMask::new(n, opts.self_loops, &src, &dst);
+    Ok(ResidualKnown {
+        fixed,
+        mask,
+        degree_fixed,
+        events_fixed,
+        positive_fixed,
+    })
+}
+
+/// Fit a masked degree-sequence plus total-events model with fixed pairs.
+#[allow(clippy::too_many_arguments)]
+pub fn fit_degree_events(
+    law: Law,
+    targets: Vec<f64>,
+    total_events: u64,
+    known: Vec<(usize, usize, u64)>,
+    opts: CostFitOptions,
+) -> Result<CompactFit, &'static str> {
+    let n = targets.len() / 2;
+    if n == 0
+        || targets.len() != 2 * n
+        || law.layers() == Some(0)
+        || targets.iter().any(|x| !x.is_finite() || *x < 0.)
+    {
+        return Err("invalid dimensions, layers or degree margins");
+    }
+    let residual = residualize_known(n, known, law, &opts, true)?;
+    let mut k = targets;
+    for idx in 0..2 * n {
+        k[idx] -= residual.degree_fixed[idx];
+    }
+    if k.iter().any(|&v| v < -opts.tolerance) {
+        return Err("infeasible: known pair contributions exceed observed degrees");
+    }
+    for value in &mut k {
+        if *value < 0. {
+            *value = 0.;
+        }
+    }
+    let (ko, ki) = k.split_at(n);
+    let e: f64 = ko.iter().sum();
+    if (e - ki.iter().sum::<f64>()).abs() > opts.tolerance * e.max(1.) {
+        return Err("infeasible residual degree totals in free component");
+    }
+    let t = total_events as f64 - residual.events_fixed as f64;
+    if t < -opts.tolerance
+        || (e <= opts.tolerance && t.abs() > opts.tolerance)
+        || t < e - opts.tolerance
+    {
+        return Err("infeasible residual degree-events constraints");
+    }
+    let t = t.max(0.);
+    let (positive_rate, positive_mean, rate_ok, rate_iters) = if e <= opts.tolerance {
+        (0., 1., true, 0)
+    } else {
+        let mean = t / e;
+        let (q, ok, iters) = super::edges_events::positive_rate(law, mean, opts.max_iterations)
+            .map_err(|_| "conditional moments are not representable")?;
+        (q, mean, ok, iters)
+    };
+    let f = b::balance_sparse_masked_degree_bernoulli(
+        ko,
+        ki,
+        &residual.mask,
+        opts.tolerance,
+        opts.max_iterations,
+    );
+    if !f.feasible {
+        return Err("infeasible residual binary degree sequence");
+    }
+    let converged = f.converged && rate_ok;
+    Ok(CompactFit {
+        x: f.x,
+        y: f.y,
+        z: vec![],
+        w: vec![],
+        lam: 0.,
+        gamma: 0.,
+        constant_weight: 0,
+        limits: vec![],
+        boundary: f.boundary,
+        iterations: f.iterations.max(rate_iters),
+        converged,
+        law,
+        family: match law {
+            Law::Poisson => Family::Me,
+            Law::Geometric => Family::W(1),
+            Law::NegativeBinomial(m) => Family::W(m),
+            Law::Binomial(m) => Family::B(m),
+        },
+        loops: opts.self_loops,
+        fixed: residual.fixed,
+        coords: None,
+        event_mode: Some(EventMode::Degree {
+            positive_rate,
+            positive_mean,
+        }),
+    })
+}
+
+/// Fit masked global edge/event constraints with fixed pairs.
+#[allow(clippy::too_many_arguments)]
+pub fn fit_edges_events(
+    law: Law,
+    n: usize,
+    total_edges: f64,
+    total_events: u64,
+    known: Vec<(usize, usize, u64)>,
+    opts: CostFitOptions,
+) -> Result<CompactFit, &'static str> {
+    if n == 0 || !total_edges.is_finite() || total_edges < 0. || law.layers() == Some(0) {
+        return Err("invalid dimensions, layers or edge total");
+    }
+    let residual = residualize_known(n, known, law, &opts, false)?;
+    let e = total_edges - residual.positive_fixed;
+    let t = total_events as f64 - residual.events_fixed as f64;
+    let free = residual.mask.n_free() as f64;
+    if !e.is_finite() || e < -opts.tolerance || e > free + opts.tolerance {
+        return Err("infeasible residual edge total on the free domain");
+    }
+    if t < -opts.tolerance || t < e - opts.tolerance {
+        return Err("infeasible residual event total");
+    }
+    let e = e.max(0.);
+    let t = t.max(0.);
+    let (occupation, positive_rate, positive_mean, rate_ok, rate_iters) = if free <= 0. {
+        if e > opts.tolerance || t > opts.tolerance {
+            return Err("infeasible residual edge or event total");
+        }
+        (0., 0., 1., true, 0)
+    } else if e <= opts.tolerance {
+        if t > opts.tolerance {
+            return Err("residual events require positive residual edges");
+        }
+        (0., 0., 1., true, 0)
+    } else {
+        let mean = t / e;
+        let (q, ok, iters) = super::edges_events::positive_rate(law, mean, opts.max_iterations)
+            .map_err(|_| "conditional moments are not representable")?;
+        (e / free, q, mean, ok, iters)
+    };
+    Ok(CompactFit {
+        x: vec![1.; n],
+        y: vec![1.; n],
+        z: vec![],
+        w: vec![],
+        lam: 0.,
+        gamma: 0.,
+        constant_weight: 0,
+        limits: vec![],
+        boundary: vec![],
+        iterations: rate_iters,
+        converged: rate_ok,
+        law,
+        family: match law {
+            Law::Poisson => Family::Me,
+            Law::Geometric => Family::W(1),
+            Law::NegativeBinomial(m) => Family::W(m),
+            Law::Binomial(m) => Family::B(m),
+        },
+        loops: opts.self_loops,
+        fixed: residual.fixed,
+        coords: None,
+        event_mode: Some(EventMode::Edges {
+            occupation,
+            positive_rate,
+            positive_mean,
+        }),
+    })
 }

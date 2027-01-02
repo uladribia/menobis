@@ -21,8 +21,8 @@ uv run python -m benchmarks all --nodes 100,500,1000 --regime dense
 
 The six default constraints are `strength`, `strength-cost`, `strength-edges`,
 `strength-degree`, `degree-events`, and `edges-events`. Use `--known-pairs 0`
-for full fits. Positive fractions select observed edges to freeze on the four
-strength routes. The two event routes only run for fraction zero.
+for full fits. Positive fractions select observed edges to freeze and run the
+complete constraint suite.
 `--w-layers 1,4` tests geometric and multilayer W. B uses at least the largest
 observed count in the generated witness. Each row records the layer count.
 

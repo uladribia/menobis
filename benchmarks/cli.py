@@ -171,7 +171,7 @@ def _measure(fn, *, track_memory: bool = True) -> tuple[Any, Measurement]:
         tracemalloc.stop()
         python_peak_mb = peak_bytes / 1e6
 
-    peak = _get_rss_mb() if track_memory else 0.
+    peak = _get_rss_mb() if track_memory else 0.0
 
     parallel_factor = cpu_elapsed / wall_elapsed if wall_elapsed > 0.001 else 1.0
 
@@ -423,10 +423,8 @@ def run_benchmark(
 
             # Generate network
             net, gen_m = _measure(
-                lambda _nc=node_count, _p=params: (
-                    generate_pa_geographic_network(
-                        _nc, seed=seed, self_loops=self_loops, **_p
-                    )
+                lambda _nc=node_count, _p=params: generate_pa_geographic_network(
+                    _nc, seed=seed, self_loops=self_loops, **_p
                 ),
                 track_memory=track_memory,
             )
@@ -459,26 +457,38 @@ def run_benchmark(
                             tolerance = tol_dense
                         else:
                             tolerance = tol_saturated
-                        if kp_fraction and not constraint.startswith("strength"):
-                            # Only the four strength routes accept fixed pairs.
-                            continue
-                        variants = w_layers if family == "w" else (
-                            c.binomial_layers if family == "b" else 1,
+                        variants = (
+                            w_layers
+                            if family == "w"
+                            else (c.binomial_layers if family == "b" else 1,)
                         )
                         for layers in variants:
                             options = dict(
-                                family=family, constraint=constraint, regime=regime,
-                                kp_fraction=kp_fraction, network=net, constraints_data=c,
-                                self_loops=self_loops, seed=seed, layers=layers,
-                                filter_samples=filter_samples, alpha=alpha,
-                                track_memory=track_memory, fit_only=fit_only,
+                                family=family,
+                                constraint=constraint,
+                                regime=regime,
+                                kp_fraction=kp_fraction,
+                                network=net,
+                                constraints_data=c,
+                                self_loops=self_loops,
+                                seed=seed,
+                                layers=layers,
+                                filter_samples=filter_samples,
+                                alpha=alpha,
+                                track_memory=track_memory,
+                                fit_only=fit_only,
                                 tolerance=tolerance,
                             )
-                            modes = pcg_modes if constraint == "strength-degree" else (None,)
+                            modes = (
+                                pcg_modes
+                                if constraint == "strength-degree"
+                                else (None,)
+                            )
                             for mode in modes:
                                 # Keep each run isolated, including the comparison arms.
                                 with ProcessPoolExecutor(
-                                    max_workers=1, mp_context=multiprocessing.get_context("spawn")
+                                    max_workers=1,
+                                    mp_context=multiprocessing.get_context("spawn"),
                                 ) as pool:
                                     cell_rows = pool.submit(
                                         _run_one_cell, pcg_mode=mode, **options
@@ -489,17 +499,36 @@ def run_benchmark(
 
 
 def _run_one_cell(
-    *, family, constraint, regime, kp_fraction, network, constraints_data,
-    self_loops, seed, filter_samples, alpha, track_memory, fit_only,
-    tolerance, layers=1, pcg_mode=None,
+    *,
+    family,
+    constraint,
+    regime,
+    kp_fraction,
+    network,
+    constraints_data,
+    self_loops,
+    seed,
+    filter_samples,
+    alpha,
+    track_memory,
+    fit_only,
+    tolerance,
+    layers=1,
+    pcg_mode=None,
 ) -> list[BenchmarkRow]:
     """Gate the sample and filter stages on independently certified moments."""
     c = constraints_data
     rows = []
     dims = dict(
-        node_count=len(c.strength_out), family=family, constraint=constraint,
-        self_loops=self_loops, regime=regime, known_pair_fraction=kp_fraction,
-        seed=seed, layers=layers, pcg_mode=pcg_mode,
+        node_count=len(c.strength_out),
+        family=family,
+        constraint=constraint,
+        self_loops=self_loops,
+        regime=regime,
+        known_pair_fraction=kp_fraction,
+        seed=seed,
+        layers=layers,
+        pcg_mode=pcg_mode,
     )
     stage = "fit"
 
@@ -512,8 +541,15 @@ def _run_one_cell(
 
     def fit_case():
         return _fit_case(
-            family, constraint, network, c, self_loops=self_loops,
-            tolerance=tolerance, known_fraction=kp_fraction, seed=seed, layers=layers,
+            family,
+            constraint,
+            network,
+            c,
+            self_loops=self_loops,
+            tolerance=tolerance,
+            known_fraction=kp_fraction,
+            seed=seed,
+            layers=layers,
         )
 
     try:
@@ -531,9 +567,16 @@ def _run_one_cell(
         row.max_iterations_hit = not row.converged and fit.iterations >= 10_000
         row.certified = False
         row.status = "uncertified"
-        metrics = measure("verify", lambda: _compute_precision(
-            fit, constraint, c, network, self_loops=self_loops,
-        ))
+        metrics = measure(
+            "verify",
+            lambda: _compute_precision(
+                fit,
+                constraint,
+                c,
+                network,
+                self_loops=self_loops,
+            ),
+        )
         for key, value in metrics.items():
             setattr(row, key, value)
         if not fit.converged:
@@ -541,32 +584,51 @@ def _run_one_cell(
         elif not row.certified:
             row.status = "moment_error"
         else:
-            boundary = (getattr(fit, "boundary", ()) or any(getattr(fit, "limits", ()))
-                        or getattr(fit, "constant_weight", 0)
-                        or getattr(fit, "q", None) in (0., np.inf)
-                        or getattr(fit, "occupation", None) == 1.)
+            boundary = (
+                getattr(fit, "boundary", ())
+                or any(getattr(fit, "limits", ()))
+                or getattr(fit, "constant_weight", 0)
+                or getattr(fit, "q", None) in (0.0, np.inf)
+                or getattr(fit, "occupation", None) == 1.0
+            )
             row.status = "boundary" if boundary else "ok"
         rows[-1].certified = row.certified
         rows[-1].status = row.status
         if fit_only or not (row.certified and row.converged):
             return rows
 
-        sample = measure("sample", lambda: _sample_case(family, constraint, fit, network, c, seed))
+        sample = measure(
+            "sample", lambda: _sample_case(family, constraint, fit, network, c, seed)
+        )
         rows[-1].sampled_edges = sample.num_edges
-        measure("filter-observed", lambda: _filter_case(family, constraint, sample, fit, network, c, alpha))
+        measure(
+            "filter-observed",
+            lambda: _filter_case(family, constraint, sample, fit, network, c, alpha),
+        )
         # Empty observed input isolates the absent scan without timing another
         # observed pass. Use the actual sample for the end-to-end FPR below.
         empty = EdgeTable(sample.source[:0], sample.target[:0], sample.occ_num[:0])
-        measure("filter-absent", lambda: _filter_case(family, constraint, empty, fit, network, c, alpha, True))
+        measure(
+            "filter-absent",
+            lambda: _filter_case(
+                family, constraint, empty, fit, network, c, alpha, True
+            ),
+        )
         if filter_samples:
+
             def fpr():
                 fp = total = 0
                 for offset in range(filter_samples):
-                    draw = _sample_case(family, constraint, fit, network, c, seed + 10000 + offset)
-                    result = _filter_case(family, constraint, draw, fit, network, c, alpha)
+                    draw = _sample_case(
+                        family, constraint, fit, network, c, seed + 10000 + offset
+                    )
+                    result = _filter_case(
+                        family, constraint, draw, fit, network, c, alpha
+                    )
                     fp += result.upper.edges.num_edges
                     total += draw.num_edges
                 return fp / max(total, 1)
+
             rate = measure("filter-fpr", fpr)
             rows[-1].false_positive_rate = rate
     except Exception as exc:
@@ -574,10 +636,18 @@ def _run_one_cell(
         if stage == "verify":
             status = "numerical_failure"
             rows[0].status = status
-        elif stage == "fit" and isinstance(exc, ValueError) and "infeasible" in str(exc):
+        elif (
+            stage == "fit" and isinstance(exc, ValueError) and "infeasible" in str(exc)
+        ):
             status = "infeasible"
-        rows.append(BenchmarkRow(stage=stage, **dims, status=status,
-                                 message=f"{type(exc).__name__}: {exc}"))
+        rows.append(
+            BenchmarkRow(
+                stage=stage,
+                **dims,
+                status=status,
+                message=f"{type(exc).__name__}: {exc}",
+            )
+        )
     return rows
 
 
@@ -603,7 +673,11 @@ def all_command(
     ] = "dense",
     w_layers: Annotated[str, typer.Option("--w-layers")] = "1,4",
     pcg: Annotated[
-        str, typer.Option("--pcg", help="Strength-degree modes, comma-separated: " + ", ".join(PCG_MODES))
+        str,
+        typer.Option(
+            "--pcg",
+            help="Strength-degree modes, comma-separated: " + ", ".join(PCG_MODES),
+        ),
     ] = "reduced-block",
     known_pairs: Annotated[
         str, typer.Option("--known-pairs", help="Comma-separated known-pair fractions.")
@@ -665,7 +739,11 @@ def fit_command(
     regimes: Annotated[str, typer.Option("--regime")] = "dense",
     w_layers: Annotated[str, typer.Option("--w-layers")] = "1,4",
     pcg: Annotated[
-        str, typer.Option("--pcg", help="Strength-degree modes, comma-separated: " + ", ".join(PCG_MODES))
+        str,
+        typer.Option(
+            "--pcg",
+            help="Strength-degree modes, comma-separated: " + ", ".join(PCG_MODES),
+        ),
     ] = "reduced-block",
     known_pairs: Annotated[str, typer.Option("--known-pairs")] = "0.0,0.05,0.20",
     seed: Annotated[int, typer.Option("--seed")] = 10_000,
@@ -1506,7 +1584,9 @@ def _save_and_display(
 
 def _print_summary(rows: list[BenchmarkRow]) -> None:
     """Print summary totals after streaming rows."""
-    converged_count = sum(1 for r in rows if r.converged is True and r.certified is not False)
+    converged_count = sum(
+        1 for r in rows if r.converged is True and r.certified is not False
+    )
     # The fit row carries verification failures too.
     error_count = sum(
         1 for r in rows if r.stage != "verify" and r.status not in ("ok", "boundary")
