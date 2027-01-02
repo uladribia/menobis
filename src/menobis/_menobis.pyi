@@ -1,5 +1,11 @@
 """Type stubs for the MENoBiS native extension."""
 
+from collections.abc import Callable
+from typing import TypeVar
+
+_T = TypeVar("_T")
+
+def _profile_joint(mode: str, fit: Callable[[], _T]) -> tuple[_T, dict[str, int]]: ...
 def rust_core_version() -> str: ...
 def directed_strengths(
     node_count: int,

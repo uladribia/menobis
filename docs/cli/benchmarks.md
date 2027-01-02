@@ -45,6 +45,32 @@ Check the fit row for `ok` or `boundary`. Inspect `moment_error`, `budget`,
 `numerical_failure`, `infeasible` and `error` separately. A failed optimizer
 alone cannot establish infeasibility.
 
+#### Compare strength-degree Newton steps
+
+Both `fit` and `all` accept `--pcg`. Each mode runs in a fresh process on
+the same witness with the same seed and known pairs. Other constraints
+run once regardless of the number of PCG modes.
+
+```bash
+uv run python -m benchmarks fit --constraints strength-degree --nodes 1000 \
+  --regime sparse --known-pairs 0 --families me,b,w --w-layers 1,4 \
+  --pcg full-diagonal,reduced-diagonal,reduced-block --seed 10000 --no-memory
+```
+
+| Mode | Newton coordinates | Preconditioner |
+| --- | --- | --- |
+| `full-diagonal` | All | Diagonal |
+| `reduced-diagonal` | Independent coordinates on restricted margins | Diagonal |
+| `reduced-block` (default) | Same reduction | Local strength and degree blocks |
+
+Compare certified fit rows only. `joint_variables` and `joint_active` count
+coordinates before and after reduction. `joint_evaluations` includes the
+initial state and line search trials. `newton_steps`, `rejected_trials`
+and `hessian_products` count actual work. `pcg_blocks` and `pcg_fallbacks`
+are cumulative across Newton directions. Zero counters can mean a fit
+finished during L-BFGS or via an exact boundary reduction. Fit time covers
+the whole solver. The verification stage is timed separately.
+
 ### `compare` — Compare fit precision across families
 
 Same flags, reports per-family precision tables.
