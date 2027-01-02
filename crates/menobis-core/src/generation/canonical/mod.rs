@@ -3,7 +3,7 @@
 //! At least one global integer quantity (total events) is exact while pair
 //! occupations remain conditionally multinomial.
 
-use thiserror::Error;
+use std::fmt;
 
 use crate::pairs::{chunk_seed, PARALLEL_PAIR_THRESHOLD, SPARSE_CHUNK_SIZE};
 use rand::rngs::StdRng;
@@ -15,20 +15,32 @@ use rayon::prelude::*;
 use super::output::{merge_samples, SampledNetwork};
 
 /// Errors from the canonical strength-multinomial sampler.
-#[derive(Debug, Clone, PartialEq, Error)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum CanonicalError {
     /// The rate arrays are invalid (length mismatch, non-finite or
     /// negative entries).
-    #[error("invalid multinomial rates: {0}")]
     InvalidRates(String),
     /// A positive total was requested but the admissible rate mass is
     /// zero or non-finite, so no valid distribution exists.
-    #[error("zero or non-finite admissible rate mass for total_events = {total_events}")]
     ZeroRateMass {
         /// The requested positive total.
         total_events: u64,
     },
 }
+
+impl fmt::Display for CanonicalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidRates(message) => write!(f, "invalid multinomial rates: {message}"),
+            Self::ZeroRateMass { total_events } => write!(
+                f,
+                "zero or non-finite admissible rate mass for total_events = {total_events}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CanonicalError {}
 
 pub fn sample_custom_multinomial(
     sources: &[u64],

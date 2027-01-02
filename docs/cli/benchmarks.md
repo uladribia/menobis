@@ -21,8 +21,8 @@ uv run python -m benchmarks all --nodes 100,500,1000 --regime dense
 
 The six default constraints are `strength`, `strength-cost`, `strength-edges`,
 `strength-degree`, `degree-events`, and `edges-events`. Use `--known-pairs 0`
-for full fits. Positive fractions select observed edges to freeze on the four
-strength routes. The two event routes only run for fraction zero.
+for full fits. Positive fractions select observed edges to freeze and run the
+complete constraint suite.
 `--w-layers 1,4` tests geometric and multilayer W. B uses at least the largest
 observed count in the generated witness. Each row records the layer count.
 
@@ -78,13 +78,16 @@ Same flags, reports per-family precision tables.
 ### `micro` — Microcanonical sampling benchmarks
 
 ```bash
-uv run python -m benchmarks micro --nodes 500,1000 --families me,b,w --regime sparse --constraint edges-events
+uv run python -m benchmarks micro --nodes 500,1000 --families me,b,w \
+  --regime sparse --constraints edges-events,degree-events,strength,strength-degree,strength-cost,strength-edges
 ```
 
-Reports: wall/CPU time, memory, constraint recovery precision. Does not fit —
-derives constraints from the PA-geographic generator and samples directly.
+Runs the complete microcanonical constraint suite. Reports wall/CPU time,
+memory, and constraint recovery precision. Does not fit — derives constraints
+from the PA-geographic generator and samples directly.
 
-Flags: `--constraint` (edges-events, degree-events, strength, strength-degree, strength-cost),
+Flags: `--constraints` (comma-separated: edges-events, degree-events,
+strength, strength-degree, strength-cost, strength-edges), `--known-pairs`,
 `--burn-in-sweeps`, `--sweeps-per-sample`, gamma-fit tuning flags for
 strength-cost.
 

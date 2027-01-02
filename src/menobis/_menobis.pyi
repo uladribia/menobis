@@ -1252,6 +1252,7 @@ class CompactModel:
         int, list[int], list[tuple[int, float]], bool, int,
     ]: ...
     def sample(self, seed: int) -> tuple[list[int], list[int], list[int]]: ...
+    def event_parameters(self) -> tuple[float | None, float, float]: ...
     def intensities(self, start: int, end: int) -> tuple[list[int], list[int], list[float]]: ...
     def filter(
         self, sources: list[int], targets: list[int], counts: list[int],
@@ -1266,4 +1267,16 @@ def fit_compact(
     known: list[tuple[int, int, int]], loops: bool, tolerance: float,
     budget: int, edges: float | None = None, cost: float | None = None,
     coords: tuple[list[float], list[float]] | None = None,
+) -> CompactModel: ...
+
+def fit_compact_degree_events(
+    name: str, layers: int, degrees: list[float], total_events: int,
+    known: list[tuple[int, int, int]], loops: bool, tolerance: float,
+    budget: int,
+) -> CompactModel: ...
+
+def fit_compact_edges_events(
+    name: str, layers: int, node_count: int, total_edges: float,
+    total_events: int, known: list[tuple[int, int, int]], loops: bool,
+    tolerance: float, budget: int,
 ) -> CompactModel: ...

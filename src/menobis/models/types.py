@@ -365,6 +365,10 @@ class PartialFitResult(FitResult):
     boundary: tuple[tuple[int, float], ...] = ()
     limits: tuple[int, ...] = ()
     constant_weight: int = 0
+    q: float | None = None
+    positive_mean: float | None = None
+    occupation: float | None = None
+    node_count: int | None = None
     _compact: CompactModel | None = field(default=None, repr=False, compare=False)
     constraint: str = "strength"
     family: str = "poisson"

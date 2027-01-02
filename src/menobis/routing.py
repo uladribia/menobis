@@ -189,6 +189,8 @@ def fit_model(
             known_source,
             known_target,
             known_occnum,
+            total_events=total_events,
+            node_count=node_count,
         )
     return cast(
         "FitResult",
@@ -1729,6 +1731,8 @@ def _fit_compact(
     known_source: NDArray[Any] | None = None,
     known_target: NDArray[Any] | None = None,
     known_occnum: NDArray[Any] | None = None,
+    total_events: int | None = None,
+    node_count: int | None = None,
 ) -> FitResult:
     """Carry the residual domain and its exact endpoint laws through all verbs."""
     import warnings
@@ -1742,17 +1746,7 @@ def _fit_compact(
         StrengthEdgesFit,
     )
 
-    if constraint in (Constraint.DEGREE_EVENTS, Constraint.EDGES_EVENTS):
-        raise UnsupportedModelCaseError(
-            "partial fitting not supported for this constraint"
-        )
-    if strength_out is None or strength_in is None:
-        raise ValueError("partial fitting requires strength_out and strength_in")
     variant = _fit_variant(family, layers)
-    so, si = np.asarray(strength_out, float), np.asarray(strength_in, float)
-    _validate_balanced_sequences(so, si, name="strength")
-    if so.ndim != 1 or si.ndim != 1:
-        raise ValueError("expected one-dimensional strengths")
     fixed: list[tuple[int, int, int]] = []
     if (
         known_source is not None
@@ -1778,6 +1772,86 @@ def _fit_compact(
                 strict=True,
             )
         )
+    if constraint in (Constraint.DEGREE_EVENTS, Constraint.EDGES_EVENTS):
+        if constraint == Constraint.DEGREE_EVENTS:
+            if degree_out is None or degree_in is None:
+                raise ValueError(
+                    "partial degree-events requires degree_out and degree_in"
+                )
+            if total_events is None:
+                raise ValueError("partial degree-events requires total_events")
+            ko = np.asarray(degree_out, dtype=float)
+            ki = np.asarray(degree_in, dtype=float)
+            _validate_balanced_sequences(ko, ki, name="degree")
+            if ko.shape != ki.shape:
+                raise ValueError("degree sequences must have the same shape")
+            if ko.ndim != 1:
+                raise ValueError("expected one-dimensional degrees")
+            native = _menobis.fit_compact_degree_events(
+                variant,
+                layers,
+                np.concatenate((ko, ki)).tolist(),
+                int(total_events),
+                fixed,
+                self_loops,
+                tolerance,
+                max_iterations,
+            )
+            n = len(ko)
+        else:
+            if target_edges is None or total_events is None:
+                raise ValueError(
+                    "partial edges-events requires target_edges and total_events"
+                )
+            if node_count is None:
+                raise ValueError("partial edges-events requires node_count")
+            native = _menobis.fit_compact_edges_events(
+                variant,
+                layers,
+                int(node_count),
+                float(target_edges),
+                int(total_events),
+                fixed,
+                self_loops,
+                tolerance,
+                max_iterations,
+            )
+            n = int(node_count)
+        x, y, z, w, lam, gamma, weight, limits, order, ok, iters = native.parameters()
+        q, occupation, positive_mean = native.event_parameters()
+        status = "boundary" if weight or any(limits) or order else "solved"
+        if not ok:
+            status = "budget" if iters >= max_iterations else "inaccurate"
+        return PartialFitResult(
+            x=np.asarray(x),
+            y=np.asarray(y),
+            family=variant,
+            self_loops=self_loops,
+            layers=None if family == ModelFamily.ME else layers,
+            converged=bool(ok),
+            iterations=iters,
+            diagnostics=OptimizationDiagnostics(bool(ok), status, iters),
+            boundary=tuple(order),
+            limits=tuple(limits),
+            constant_weight=weight,
+            _compact=native,
+            constraint=constraint.value,
+            fixed=tuple(fixed),
+            z=np.asarray(z),
+            w=np.asarray(w),
+            lam=lam,
+            gamma=gamma,
+            q=q,
+            positive_mean=positive_mean if q is not None else None,
+            occupation=occupation if constraint == Constraint.EDGES_EVENTS else None,
+            node_count=n,
+        )
+    if strength_out is None or strength_in is None:
+        raise ValueError("partial fitting requires strength_out and strength_in")
+    so, si = np.asarray(strength_out, float), np.asarray(strength_in, float)
+    _validate_balanced_sequences(so, si, name="strength")
+    if so.ndim != 1 or si.ndim != 1:
+        raise ValueError("expected one-dimensional strengths")
     degrees = []
     coords = None
     if constraint == Constraint.STRENGTH_DEGREE:
