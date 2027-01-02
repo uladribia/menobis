@@ -39,6 +39,7 @@ from menobis.utilities.synthetic import (
 
 app = typer.Typer(help="MENoBiS PA-geographic E2E benchmarks.")
 
+PCG_MODES = ("full-diagonal", "reduced-diagonal", "reduced-block")
 FAMILIES: tuple[str, ...] = ("me", "b", "w")
 CONSTRAINTS: tuple[str, ...] = (
     "strength",
@@ -108,6 +109,15 @@ class BenchmarkRow:
     max_scaled_error: float | None = None
     worst_moment: str | None = None
     max_q: float | None = None
+    pcg_mode: str | None = None
+    joint_variables: int | None = None
+    joint_active: int | None = None
+    joint_evaluations: int | None = None
+    hessian_products: int | None = None
+    newton_steps: int | None = None
+    rejected_trials: int | None = None
+    pcg_blocks: int | None = None
+    pcg_fallbacks: int | None = None
     # Microcanonical (Phase III) metrics
     construction_time_s: float = 0.0
     repair_time_s: float = 0.0
@@ -317,6 +327,11 @@ def _format_row(row: BenchmarkRow) -> str:
         f"{row.known_pair_fraction * 100:.0f}" if row.known_pair_fraction > 0 else "0"
     )
     micro_str = ""
+    if row.pcg_mode and row.stage == "fit":
+        micro_str = (
+            f" [{row.pcg_mode} active={row.joint_active}/{row.joint_variables}"
+            f" products={row.hessian_products} rejects={row.rejected_trials}]"
+        )
     if row.construction_time_s or row.mcmc_proposals:
         parts = []
         if row.construction_time_s:
@@ -389,6 +404,7 @@ def run_benchmark(
     fit_only: bool = False,
     verbose: bool = True,
     w_layers: tuple[int, ...] = (1, 4),
+    pcg_modes: tuple[str, ...] = ("reduced-block",),
 ) -> list[BenchmarkRow]:
     """Run the benchmark matrix."""
     if verbose:
@@ -458,21 +474,24 @@ def run_benchmark(
                                 track_memory=track_memory, fit_only=fit_only,
                                 tolerance=tolerance,
                             )
-                            # Never fork an initialized Rayon pool. Fresh process per
-                            # cell prevents allocations leaking into the next peak.
-                            with ProcessPoolExecutor(
-                                max_workers=1, mp_context=multiprocessing.get_context("spawn")
-                            ) as pool:
-                                cell_rows = pool.submit(_run_one_cell, **options).result()
-                            for row in cell_rows:
-                                _emit(row)
+                            modes = pcg_modes if constraint == "strength-degree" else (None,)
+                            for mode in modes:
+                                # Keep each run isolated, including the comparison arms.
+                                with ProcessPoolExecutor(
+                                    max_workers=1, mp_context=multiprocessing.get_context("spawn")
+                                ) as pool:
+                                    cell_rows = pool.submit(
+                                        _run_one_cell, pcg_mode=mode, **options
+                                    ).result()
+                                for row in cell_rows:
+                                    _emit(row)
     return rows
 
 
 def _run_one_cell(
     *, family, constraint, regime, kp_fraction, network, constraints_data,
     self_loops, seed, filter_samples, alpha, track_memory, fit_only,
-    tolerance, layers=1,
+    tolerance, layers=1, pcg_mode=None,
 ) -> list[BenchmarkRow]:
     """Gate the sample and filter stages on independently certified moments."""
     c = constraints_data
@@ -480,7 +499,7 @@ def _run_one_cell(
     dims = dict(
         node_count=len(c.strength_out), family=family, constraint=constraint,
         self_loops=self_loops, regime=regime, known_pair_fraction=kp_fraction,
-        seed=seed, layers=layers,
+        seed=seed, layers=layers, pcg_mode=pcg_mode,
     )
     stage = "fit"
 
@@ -491,11 +510,21 @@ def _run_one_cell(
         rows.append(BenchmarkRow(stage=name, **dims, **asdict(measurement)))
         return value
 
-    try:
-        fit = measure("fit", lambda: _fit_case(
+    def fit_case():
+        return _fit_case(
             family, constraint, network, c, self_loops=self_loops,
             tolerance=tolerance, known_fraction=kp_fraction, seed=seed, layers=layers,
-        ))
+        )
+
+    try:
+        if pcg_mode is None:
+            fit = measure("fit", fit_case)
+        else:
+            from menobis._menobis import _profile_joint
+
+            fit, counters = measure("fit", lambda: _profile_joint(pcg_mode, fit_case))
+            for key, value in counters.items():
+                setattr(rows[-1], key, value)
         row = rows[-1]
         row.converged = bool(fit.converged)
         row.iterations = fit.iterations
@@ -573,6 +602,9 @@ def all_command(
         ),
     ] = "dense",
     w_layers: Annotated[str, typer.Option("--w-layers")] = "1,4",
+    pcg: Annotated[
+        str, typer.Option("--pcg", help="Strength-degree modes, comma-separated: " + ", ".join(PCG_MODES))
+    ] = "reduced-block",
     known_pairs: Annotated[
         str, typer.Option("--known-pairs", help="Comma-separated known-pair fractions.")
     ] = "0.0,0.05,0.20",
@@ -610,6 +642,7 @@ def all_command(
         regimes=tuple(_parse_tokens(regimes, REGIMES, "regime")),
         known_pairs=tuple(_parse_floats(known_pairs)),
         w_layers=tuple(_parse_ints(w_layers)),
+        pcg_modes=tuple(_parse_tokens(pcg, PCG_MODES, "PCG mode")),
         seed=seed,
         self_loops=self_loops,
         filter_samples=filter_samples,
@@ -631,6 +664,9 @@ def fit_command(
     ] = "strength,strength-cost,strength-edges,strength-degree,degree-events,edges-events",
     regimes: Annotated[str, typer.Option("--regime")] = "dense",
     w_layers: Annotated[str, typer.Option("--w-layers")] = "1,4",
+    pcg: Annotated[
+        str, typer.Option("--pcg", help="Strength-degree modes, comma-separated: " + ", ".join(PCG_MODES))
+    ] = "reduced-block",
     known_pairs: Annotated[str, typer.Option("--known-pairs")] = "0.0,0.05,0.20",
     seed: Annotated[int, typer.Option("--seed")] = 10_000,
     self_loops: Annotated[bool, typer.Option("--self-loops/--no-self-loops")] = False,
@@ -650,6 +686,7 @@ def fit_command(
         regimes=tuple(_parse_tokens(regimes, REGIMES, "regime")),
         known_pairs=tuple(_parse_floats(known_pairs)),
         w_layers=tuple(_parse_ints(w_layers)),
+        pcg_modes=tuple(_parse_tokens(pcg, PCG_MODES, "PCG mode")),
         seed=seed,
         self_loops=self_loops,
         filter_samples=0,
@@ -1525,6 +1562,8 @@ def _parse_floats(value: str) -> list[float]:
 
 def _parse_tokens(value: str, allowed: tuple[str, ...], name: str) -> list[str]:
     result = [p.strip().lower() for p in value.split(",") if p.strip()]
+    if not result:
+        raise typer.BadParameter(f"expected at least one {name}")
     bad = sorted(set(result) - set(allowed))
     if bad:
         raise typer.BadParameter(f"unknown {name}: {','.join(bad)}")

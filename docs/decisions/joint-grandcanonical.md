@@ -22,12 +22,32 @@ and probability of occupancy. The mixed Hessian entry is
 \(E[T](1-P(T>0))\). Compute log odds using
 \(\log v + \log A + \log(1-1/A)\) and stable elementary functions.
 
-Stream allowed pairs for each Hessian-vector product. Use a diagonal
-preconditioner and a small ridge on the Newton system to handle redundant
-totals. The dual itself remains unpenalized. Reject infeasible W steps
-and backtrack on the dual, allowing roundoff when the residual decreases.
-Each pass takes quadratic time and linear working space beyond the mask.
-One Newton step may take up to 80 CG products and multiple trial passes.
+Stream allowed pairs for each Hessian-vector product. Each pass takes
+quadratic time and linear working space beyond the mask. One Newton step
+may take up to 80 CG products and multiple trial passes. A small ridge on
+the Newton system handles redundant totals. The dual remains unpenalized.
+Use compensated summation for the dual so rounding from many small
+contributions does not hide a decrease during backtracking.
+
+### Strength and degree
+
+For a residual margin where each occupied pair must have weight \(r\),
+\(T=rI\) with \(I=1[T>0]\). Its contribution depends only on
+\(r\log x+\log z\) for a source, or \(r\log y+\log w\) for a destination.
+Hold the strength coordinate fixed and solve for the support coordinate.
+Omit both coordinates when the residual strength and degree vanish.
+The reduced product inserts zeros at removed coordinates, applies the
+original Hessian and selects the retained components. The final check still
+covers every strength and degree.
+
+Collect a block per unrestricted source and destination during evaluation.
+The diagonal contains the sums of the count and occupancy variances,
+plus the ridge. The off-diagonal is the sum of the mixed Hessian entries.
+Solve the 2 by 2 systems by elimination. Keep diagonal scaling when the
+Schur complement is nonfinite or at most \(10^{-10}\) times the occupancy
+diagonal. The global edge count in strength-edges retains scalar scaling.
+
+### Warm start
 
 For ME and B, reserve up to 30 steps or half the iteration budget,
 whichever is smaller. On networks up to 128 nodes, switch after at most
