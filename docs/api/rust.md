@@ -15,7 +15,7 @@ and filtering. Python should reach these through PyO3 wrappers only.
 |---|---|
 | `distribution` | Pair laws for ME, B, W, and zero-inflated variants |
 | `pairs` | `PairDistributionProvider` and candidate support abstractions |
-| `fitting` | ME/B/W solvers, support masks, partial excess helpers |
+| `fitting` | ME/B/W moments, exact reductions, shared Newton solver, support masks and residual constraints |
 | `generation` | Seeded samplers over provider-backed pair streams; microcanonical backends under `generation::microcanonical` |
 | `filter` | Observed and absent-edge p-value sinks |
 | `graph`, `stats`, `clustering` | Rust-native graph statistics |
@@ -74,6 +74,13 @@ solver is conforming.
 | strength-edges | ME, B, W |
 | strength-degree | ME, B, W |
 | custom sparse rates | ME Poisson |
+
+## Grand-canonical fitting
+
+After exact reductions, the [shared Newton method](../decisions/joint-grandcanonical.md)
+uses a direct step for scalar problems and preconditioned conjugate gradients
+for coupled parameters. Each family supplies its own moments and domain
+checks. For strength and cost, the cost multiplier is part of the same solve.
 
 ## Required conformance
 

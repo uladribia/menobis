@@ -885,9 +885,9 @@ def _fit_strength_poisson(
         strength_out: Outgoing strength per node.
         strength_in: Incoming strength per node.
         self_loops: Whether self loops are allowed.
-        tolerance: Convergence tolerance for iterative balancing.
+        tolerance: Convergence tolerance for Newton-CG without self-loops.
         verbose: Logging level (0=silent, 1=warnings, 2=info).
-        max_iterations: Maximum iterations for iterative balancing.
+        max_iterations: Maximum Newton steps without self-loops.
 
     Returns:
         StrengthFit with node ids and x, y multipliers.
@@ -1147,7 +1147,7 @@ def _fit_degree_bernoulli(
         degree_out: Expected outgoing degree per node.
         degree_in: Expected incoming degree per node.
         self_loops: Whether self loops are allowed.
-        tolerance: Convergence tolerance for alternating coordinate updates.
+        tolerance: Absolute degree residual tolerance for Newton-CG.
         verbose: Logging level (0=silent, 1=warnings, 2=info).
         max_iterations: Maximum iterations.
 

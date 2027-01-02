@@ -139,7 +139,7 @@ pub fn balance_sparse_masked_strength_poisson(
     }
 }
 
-/// Iterative proportional fitting for ME fixed-strength without self-loops.
+/// Newton-CG for ME fixed strengths without self-loops.
 ///
 /// Delegates to [`balance_sparse_masked_strength_poisson`] with a self-loop-only mask.
 #[must_use]
@@ -156,7 +156,7 @@ pub fn balance_strength_poisson(
 /// Fit fixed-strength Poisson ME model (both self-loops and no-self-loops).
 ///
 /// With self-loops the solution is analytic: `x = s_out / sqrt(T)`,
-/// `y = s_in / sqrt(T)`. Without self-loops uses iterative balancing.
+/// `y = s_in / sqrt(T)`. Without self-loops, use sparse-mask Newton-CG.
 #[must_use]
 pub fn fit_strength_poisson(
     s_out: &[f64],
