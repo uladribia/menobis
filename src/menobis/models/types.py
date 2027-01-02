@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -11,6 +12,7 @@ from numpy.typing import NDArray
 from menobis.data.frames import ProbabilityTable
 
 if TYPE_CHECKING:
+    from menobis._menobis import CompactModel
     from menobis.data.frames import EdgeTable
     from menobis.models.spec import Constraint, Ensemble, ModelFamily
 
@@ -30,6 +32,23 @@ class ConicDiagnostics:
 
 
 @dataclass(frozen=True)
+class NewtonDiagnostics:
+    """One numerical stage. W domain margin is min(1-q) over unrestricted pairs."""
+
+    termination: str
+    steps: int
+    hessian_products: int
+    rejected_trials: int
+    flat_products: int
+    regularization: float
+    min_curvature: float | None
+    min_domain_margin: float | None
+    objective: float | None
+    residual: float | None
+    decrement_squared: float
+
+
+@dataclass(frozen=True)
 class OptimizationDiagnostics:
     """Shared optimization diagnostics for fitted models."""
 
@@ -41,6 +60,7 @@ class OptimizationDiagnostics:
     total_strength_residual: float | None = None
     cost_residual: float | None = None
     conic: ConicDiagnostics | None = None
+    newton: tuple[NewtonDiagnostics, ...] = ()
 
 
 class FitResult:
@@ -145,6 +165,8 @@ class StrengthFit(FitResult):
     family: str = "poisson"
     layers: int | None = None
     diagnostics: OptimizationDiagnostics | None = None
+    # Removal step and layer probability, rows then columns. Empty for interior fits.
+    boundary: tuple[tuple[int, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -160,6 +182,8 @@ class DegreeFit(FitResult):
     family: str = "bernoulli"
     layers: int | None = None
     diagnostics: OptimizationDiagnostics | None = None
+    # Removal step and layer probability, rows then columns. Empty for interior fits.
+    boundary: tuple[tuple[int, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -192,6 +216,10 @@ class StrengthEdgesFit(FitResult):
     family: str = "poisson"
     layers: int | None = None
     diagnostics: OptimizationDiagnostics | None = None
+    boundary: tuple[tuple[int, float], ...] = ()
+    limits: tuple[int, ...] = ()
+    constant_weight: int = 0
+    _compact: CompactModel | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -209,6 +237,10 @@ class StrengthDegreeFit(FitResult):
     family: str = "poisson"
     layers: int | None = None
     diagnostics: OptimizationDiagnostics | None = None
+    boundary: tuple[tuple[int, float], ...] = ()
+    limits: tuple[int, ...] = ()
+    constant_weight: int = 0
+    _compact: CompactModel | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -252,6 +284,8 @@ class DegreeEventsFit(FitResult):
     family: str = "geometric"
     layers: int | None = None
     diagnostics: OptimizationDiagnostics | None = None
+    # Removal step and layer probability, rows then columns. Empty for interior fits.
+    boundary: tuple[tuple[int, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -317,11 +351,21 @@ class SamplingResult:
 
 @dataclass(frozen=True)
 class PartialFitResult(FitResult):
-    """Sparse intensity table from partial-constraint fitting with diagnostics."""
+    """Residual multipliers and fixed exceptions. Expand rows only on demand."""
 
-    source: NDArray[np.uint64]
-    target: NDArray[np.uint64]
-    intensity: NDArray[np.float64]
+    _table: ProbabilityTable | None = None
+    x: NDArray[np.float64] | None = None
+    y: NDArray[np.float64] | None = None
+    z: NDArray[np.float64] | None = None
+    w: NDArray[np.float64] | None = None
+    gamma: float = 0.0
+    lam: float = 0.0
+    layers: int | None = None
+    fixed: tuple[tuple[int, int, int], ...] = ()
+    boundary: tuple[tuple[int, float], ...] = ()
+    limits: tuple[int, ...] = ()
+    constant_weight: int = 0
+    _compact: CompactModel | None = field(default=None, repr=False, compare=False)
     constraint: str = "strength"
     family: str = "poisson"
     self_loops: bool = True
@@ -329,13 +373,51 @@ class PartialFitResult(FitResult):
     iterations: int = 0
     diagnostics: OptimizationDiagnostics | None = None
 
-    def as_probability_table(self) -> ProbabilityTable:
-        """Convert to ProbabilityTable for sampling (intensities as probabilities)."""
+    def intensity_block(self, start: int, end: int) -> ProbabilityTable:
+        """Expand rows [start, end) into positive expected counts."""
+        if self._compact is None:
+            if self._table is None:
+                raise ValueError("missing partial fit data")
+            table = self._table
+            selected = (table.source >= start) & (table.source < end)
+            return ProbabilityTable(
+                table.source[selected],
+                table.target[selected],
+                table.probability[selected],
+            )
+        src, dst, values = self._compact.intensities(start, end)
         return ProbabilityTable(
-            source=self.source,
-            target=self.target,
-            probability=self.intensity,
+            np.asarray(src, dtype=np.uint64),
+            np.asarray(dst, dtype=np.uint64),
+            np.asarray(values, dtype=np.float64),
         )
+
+    @cached_property
+    def _expanded(self) -> ProbabilityTable:
+        if self._table is not None:
+            return self._table
+        if self.x is None:
+            raise ValueError("missing residual multipliers")
+        return self.intensity_block(0, len(self.x))
+
+    @property
+    def source(self) -> NDArray[np.uint64]:
+        """Source indices in the materialized table."""
+        return self._expanded.source
+
+    @property
+    def target(self) -> NDArray[np.uint64]:
+        """Destination indices in the materialized table."""
+        return self._expanded.target
+
+    @property
+    def intensity(self) -> NDArray[np.float64]:
+        """Expected counts, including frozen positive counts."""
+        return self._expanded.probability
+
+    def as_probability_table(self) -> ProbabilityTable:
+        """Materialize the full expected count table."""
+        return self._expanded
 
 
 __all__ = [

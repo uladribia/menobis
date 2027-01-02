@@ -1,22 +1,9 @@
-//! Binomial(M) and W strength-cost coordinate fitting.
-//!
-//! B strength-cost: E[t_ij] = M * x_i * y_j * f_ij / (1 + x_i * y_j * f_ij)
-//!   where f_ij = exp(-γ * d_ij).
-//!
-//! W strength-cost: E[t_ij] = w_mean(a_i + b_j + γ * d_ij, M)
-//!   = M * exp(-r_ij) / (1 - exp(-r_ij)) where r_ij = a_i + b_j + γ * d_ij.
-//!
-//! Both use IPF + gamma bisection, same structure as ME strength-cost
-//! but with family-specific E[t_ij] and IPF update equations.
-
+//! Binomial margins with a joint cost coordinate.
+#[cfg(test)]
 use super::support::coord_distance;
-use super::{CostFitOptions, FitResult, StrengthCostFitResult};
+use super::{CostFitOptions, StrengthCostFitResult};
 use crate::constraints::mask::PairMask;
-
-// ===========================================================================
-// B (Binomial M) strength-cost coordinate fitting
-// ===========================================================================
-
+#[cfg(test)]
 /// B expected occupation: E[t_ij] = M * x_i * y_j * f_ij / (1 + x_i * y_j * f_ij)
 #[inline]
 fn b_expected(x_i: f64, y_j: f64, f_ij: f64, layers: u32) -> f64 {
@@ -24,161 +11,6 @@ fn b_expected(x_i: f64, y_j: f64, f_ij: f64, layers: u32) -> f64 {
     f64::from(layers) * z / (1.0 + z)
 }
 
-/// IPF balancing for B strength-cost at fixed gamma with coordinate costs.
-#[allow(clippy::too_many_arguments)]
-#[allow(clippy::needless_range_loop)]
-fn balance_b_strength_cost_coordinates(
-    strength_out: &[f64],
-    strength_in: &[f64],
-    coord_x: &[f64],
-    coord_y: &[f64],
-    gamma: f64,
-    layers: u32,
-    mask: &PairMask,
-    tolerance: f64,
-    max_iterations: usize,
-    x_init: Option<&[f64]>,
-    y_init: Option<&[f64]>,
-) -> FitResult {
-    let n = strength_out.len();
-    let m = f64::from(layers);
-    let total: f64 = strength_out.iter().sum();
-    // B saturation: E[t_ij] = M*z/(1+z). For small z, E≈M*z. Init z ~ s/(M*n).
-    let k_avg = total / m / n.max(1) as f64;
-    let c = if k_avg < n as f64 {
-        (k_avg / (n as f64 - k_avg).max(0.01)).sqrt()
-    } else {
-        1.0
-    };
-    let mut x: Vec<f64> = x_init.map_or_else(
-        || {
-            strength_out
-                .iter()
-                .map(|&s| {
-                    if s > 0.0 {
-                        s / total * k_avg.sqrt().max(0.1) / c.max(0.01)
-                    } else {
-                        0.0
-                    }
-                })
-                .collect()
-        },
-        <[f64]>::to_vec,
-    );
-    let mut y: Vec<f64> = y_init.map_or_else(
-        || {
-            strength_in
-                .iter()
-                .map(|&s| {
-                    if s > 0.0 {
-                        s / total * k_avg.sqrt().max(0.1) / c.max(0.01)
-                    } else {
-                        0.0
-                    }
-                })
-                .collect()
-        },
-        <[f64]>::to_vec,
-    );
-
-    // B strength constraint: s_out_i = Σ_j M * x_i * y_j * f_ij / (1 + x_i * y_j * f_ij)
-    // Divide by M: k_out_i = s_out_i / M = Σ_j x_i * y_j * f_ij / (1 + x_i * y_j * f_ij)
-    // IPF update for y_j: k_in_j / Σ_i x_i * f_ij / (1 + x_i * y_j * f_ij)
-    let k_out: Vec<f64> = strength_out.iter().map(|&s| s / m).collect();
-    let k_in: Vec<f64> = strength_in.iter().map(|&s| s / m).collect();
-
-    for iter in 0..max_iterations {
-        for j in 0..n {
-            if k_in[j] <= 0.0 {
-                y[j] = 0.0;
-                continue;
-            }
-            let mut denom = 0.0;
-            for i in 0..n {
-                if mask.is_masked(i, j) {
-                    continue;
-                }
-                let f_ij = (-gamma * coord_distance(coord_x, coord_y, i, j)).exp();
-                denom += x[i] * f_ij / (1.0 + x[i] * y[j] * f_ij);
-            }
-            y[j] = if denom > 0.0 { k_in[j] / denom } else { 0.0 };
-        }
-        for i in 0..n {
-            if k_out[i] <= 0.0 {
-                x[i] = 0.0;
-                continue;
-            }
-            let mut denom = 0.0;
-            for j in 0..n {
-                if mask.is_masked(i, j) {
-                    continue;
-                }
-                let f_ij = (-gamma * coord_distance(coord_x, coord_y, i, j)).exp();
-                denom += y[j] * f_ij / (1.0 + x[i] * y[j] * f_ij);
-            }
-            x[i] = if denom > 0.0 { k_out[i] / denom } else { 0.0 };
-        }
-
-        // Convergence: check predicted strengths
-        let mut max_err = 0.0_f64;
-        for i in 0..n {
-            let mut pred = 0.0;
-            for j in 0..n {
-                if mask.is_masked(i, j) {
-                    continue;
-                }
-                let f_ij = (-gamma * coord_distance(coord_x, coord_y, i, j)).exp();
-                pred += b_expected(x[i], y[j], f_ij, layers);
-            }
-            max_err = max_err.max((pred - strength_out[i]).abs());
-        }
-        if max_err < tolerance {
-            return FitResult {
-                x,
-                y,
-                converged: true,
-                iterations: iter + 1,
-            };
-        }
-    }
-
-    FitResult {
-        x,
-        y,
-        converged: false,
-        iterations: max_iterations,
-    }
-}
-
-/// Expected total cost for B model with coordinate distances.
-#[allow(clippy::needless_range_loop)]
-fn b_expected_cost_coordinates(
-    x: &[f64],
-    y: &[f64],
-    coord_x: &[f64],
-    coord_y: &[f64],
-    gamma: f64,
-    layers: u32,
-    mask: &PairMask,
-) -> f64 {
-    let n = x.len();
-    let mut total = 0.0;
-    for i in 0..n {
-        for j in 0..n {
-            if mask.is_masked(i, j) {
-                continue;
-            }
-            let d = coord_distance(coord_x, coord_y, i, j);
-            let f_ij = (-gamma * d).exp();
-            total += d * b_expected(x[i], y[j], f_ij, layers);
-        }
-    }
-    total
-}
-
-/// Fit B(M) strength-cost model with coordinate costs using IPF + gamma bisection.
-///
-/// Thesis equation: E[t_ij] = M * x_i * y_j * exp(-γ d_ij) / (1 + x_i * y_j * exp(-γ d_ij))
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn fit_strength_cost_binomial_coordinates(
@@ -216,132 +48,15 @@ pub fn fit_strength_cost_binomial_coordinates_masked(
     mask: &PairMask,
     opts: &CostFitOptions,
 ) -> StrengthCostFitResult {
-    let solve_at = |gamma: f64, x_init: Option<&[f64]>, y_init: Option<&[f64]>| {
-        let fit = balance_b_strength_cost_coordinates(
-            strength_out,
-            strength_in,
-            coord_x,
-            coord_y,
-            gamma,
-            layers,
-            mask,
-            opts.tolerance,
-            opts.max_iterations,
-            x_init,
-            y_init,
-        );
-        let delta =
-            b_expected_cost_coordinates(&fit.x, &fit.y, coord_x, coord_y, gamma, layers, mask)
-                - target_cost;
-        (fit, delta)
-    };
-
-    // At gamma=0, cost is maximized. Find initial bracket.
-    let (fit_zero, delta_zero) = solve_at(0.0, None, None);
-    if delta_zero.abs() <= opts.tolerance {
-        return StrengthCostFitResult {
-            x: fit_zero.x,
-            y: fit_zero.y,
-            gamma: 0.0,
-            converged: fit_zero.converged,
-            iterations: fit_zero.iterations,
-        };
-    }
-
-    // Bracket: increasing gamma decreases cost.
-    let mut low = 0.0_f64;
-    let mut high = 0.0_f64;
-    let low_fit = fit_zero.clone();
-    let mut high_fit = fit_zero.clone();
-    let low_delta = delta_zero;
-    let mut high_delta = delta_zero;
-    let mut step = 1.0_f64;
-
-    for _ in 0..64 {
-        if delta_zero > 0.0 {
-            // Cost at gamma=0 > target: need larger gamma
-            high = step;
-            let (fit, delta) = solve_at(high, Some(&high_fit.x), Some(&high_fit.y));
-            high_fit = fit;
-            high_delta = delta;
-            if high_delta <= 0.0 {
-                break;
-            }
-        } else {
-            // Cost at gamma=0 < target: infeasible (gamma >= 0 only reduces cost)
-            // Return best at gamma=0
-            return StrengthCostFitResult {
-                x: fit_zero.x,
-                y: fit_zero.y,
-                gamma: 0.0,
-                converged: fit_zero.converged && delta_zero.abs() <= opts.tolerance,
-                iterations: fit_zero.iterations,
-            };
-        }
-        step *= 2.0;
-    }
-
-    if !(low_delta >= 0.0 && high_delta <= 0.0) {
-        let (bf, bg) = if low_delta.abs() < high_delta.abs() {
-            (low_fit, low)
-        } else {
-            (high_fit, high)
-        };
-        return StrengthCostFitResult {
-            x: bf.x,
-            y: bf.y,
-            gamma: bg,
-            converged: false,
-            iterations: opts.max_iterations,
-        };
-    }
-
-    // Bisection
-    let mut best_fit = if low_delta.abs() < high_delta.abs() {
-        low_fit
-    } else {
-        high_fit
-    };
-    let mut best_gamma = if low_delta.abs() < high_delta.abs() {
-        low
-    } else {
-        high
-    };
-    let mut best_delta = low_delta.abs().min(high_delta.abs());
-
-    for iter in 0..opts.max_iterations {
-        let mid = 0.5 * (low + high);
-        let (fit, delta) = solve_at(mid, Some(&best_fit.x), Some(&best_fit.y));
-        if delta.abs() < best_delta {
-            best_delta = delta.abs();
-            best_gamma = mid;
-            best_fit = fit.clone();
-        }
-        if delta.abs() <= opts.tolerance {
-            return StrengthCostFitResult {
-                x: fit.x,
-                y: fit.y,
-                gamma: mid,
-                converged: fit.converged,
-                iterations: iter + 1,
-            };
-        }
-        if delta > 0.0 {
-            low = mid;
-        } else {
-            high = mid;
-        }
-        if (high - low) < 1e-15 {
-            break;
-        }
-    }
-    StrengthCostFitResult {
-        x: best_fit.x,
-        y: best_fit.y,
-        gamma: best_gamma,
-        converged: best_fit.converged && best_delta <= opts.tolerance,
-        iterations: opts.max_iterations,
-    }
+    super::margins::fit(
+        super::joint::Family::B(layers),
+        strength_out,
+        strength_in,
+        mask,
+        Some((coord_x, coord_y, target_cost)),
+        opts.tolerance,
+        opts.max_iterations,
+    )
 }
 
 // ===========================================================================
@@ -381,25 +96,6 @@ mod tests {
             me.gamma,
             b.gamma
         );
-    }
-
-    /// Verify B IPF converges at fixed gamma.
-    #[test]
-    fn b_ipf_fixed_gamma_converges() {
-        let s_out = vec![2.0, 3.0, 4.0];
-        let s_in = vec![2.5, 3.5, 3.0];
-        let cx = vec![0.0, 3.0, 0.0];
-        let cy = vec![0.0, 0.0, 4.0];
-        let layers = 3_u32;
-        let mask = crate::constraints::mask::PairMask::from_self_loops(3, true);
-        let fit = balance_b_strength_cost_coordinates(
-            &s_out, &s_in, &cx, &cy, 0.0, layers, &mask, 1e-4, 5000, None, None,
-        );
-        eprintln!(
-            "B IPF gamma=0: converged={} iters={} x={:?} y={:?}",
-            fit.converged, fit.iterations, &fit.x, &fit.y
-        );
-        assert!(fit.converged, "B IPF at gamma=0 did not converge");
     }
 
     /// Verify B strength-cost recovers strengths within tolerance.
@@ -456,7 +152,7 @@ mod tests {
             max_iterations: 50000,
         };
         let me = fit_strength_cost_poisson_coordinates(&s_out, &s_in, &cx, &cy, target_cost, &opts);
-        let w = super::super::w_lbfgs::fit_strength_cost_w_lbfgs(
+        let w = super::super::w_newton::fit_strength_cost_w_newton(
             &s_out,
             &s_in,
             &cx,
@@ -490,7 +186,7 @@ mod tests {
             tolerance: 1e-4,
             max_iterations: 50000,
         };
-        let fit = super::super::w_lbfgs::fit_strength_cost_w_lbfgs(
+        let fit = super::super::w_newton::fit_strength_cost_w_newton(
             &s_out,
             &s_in,
             &cx,

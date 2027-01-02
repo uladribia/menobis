@@ -14,7 +14,6 @@ rust-version = "1.80"
 [workspace.dependencies]
 menobis-core = { path = "crates/menobis-core" }
 pyo3 = { version = "0.23", features = ["extension-module"] }
-thiserror = "2"
 rand = "0.9"
 rand_distr = "0.5"
 rayon = "1.10"

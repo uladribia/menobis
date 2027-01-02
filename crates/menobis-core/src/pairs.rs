@@ -444,6 +444,45 @@ impl PairDistributionProvider for StrengthDegreeProvider<'_> {
     }
 }
 
+/// Residual B strength or Bernoulli support with exact peeled margins.
+/// For degree-events the support may be fixed while the positive count is random.
+pub struct BoundaryProvider {
+    pub x: Vec<f64>,
+    pub y: Vec<f64>,
+    pub order: Vec<(usize, f64)>,
+    pub family: OccupationFamily,
+    pub positive_intensity: Option<f64>,
+    pub self_loops: bool,
+}
+impl PairDistributionProvider for BoundaryProvider {
+    fn support(&self) -> CandidateSupport<'_> {
+        CandidateSupport::AllPairs {
+            node_count: self.x.len(),
+            self_loops: self.self_loops,
+        }
+    }
+    fn distribution(&self, i: usize, j: usize) -> Option<PairDistribution> {
+        if (!self.self_loops && i == j) || i >= self.x.len() || j >= self.y.len() {
+            return None;
+        }
+        let fixed = crate::fitting::b::fixed_probability(&self.order, self.x.len(), i, j);
+        if let Some(q) = self.positive_intensity {
+            let p = fixed
+                .unwrap_or_else(|| crate::fitting::b::binary_probability(self.x[i], self.y[j]));
+            return Some(self.family.zip_distribution(p, q));
+        }
+        match fixed {
+            Some(p) if p > 0. && p < 1. => Some(self.family.distribution(p / (1. - p))),
+            Some(p) => Some(PairDistribution::Fixed(if p == 0. {
+                0
+            } else {
+                u64::from(self.family.layers()?)
+            })),
+            None => Some(self.family.distribution(self.x[i] * self.y[j])),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

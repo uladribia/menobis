@@ -265,133 +265,30 @@ pub fn strength_cost_residuals(
     )
 }
 
-/// Masked W(M) strength IPF: iterates x,y such that E[t_ij]=M*q/(1-q) where q=x_i*y_j.
-///
-/// Respects arbitrary `PairMask` (self-loops + known pairs).
+/// Adjust free margins with the shared Newton solver.
 #[must_use]
-#[allow(clippy::needless_range_loop)]
 pub fn balance_sparse_masked_strength_w(
     strength_out: &[f64],
     strength_in: &[f64],
-    mask: &crate::constraints::mask::PairMask,
+    mask: &PairMask,
     layers: u32,
     tolerance: f64,
     max_iterations: usize,
 ) -> super::FitResult {
-    let n = strength_out.len();
-    let m = f64::from(layers);
-    let total: f64 = strength_out.iter().sum();
-    // Initialize: x_i*y_j should give q such that M*q/(1-q) ~ avg occupation per pair
-    // avg_weight = total / n_free, q = avg/(avg+M), sqrt for factorization
-    let n_free = mask.n_free().max(1) as f64;
-    let avg = total / n_free;
-    let q_init = (avg / (avg + m)).sqrt().clamp(1e-8, 0.5);
-    let mut x: Vec<f64> = strength_out
-        .iter()
-        .map(|&s| if s > 0.0 { q_init } else { 0.0 })
-        .collect();
-    let mut y: Vec<f64> = strength_in
-        .iter()
-        .map(|&s| if s > 0.0 { q_init } else { 0.0 })
-        .collect();
-
-    let q_max = 1.0 - 1e-8;
-
-    for iter in 0..max_iterations {
-        let x_old = x.clone();
-        let y_old = y.clone();
-
-        // Update y[j]: target s_in[j] = sum_i M * x[i]*y[j] / (1 - x[i]*y[j])
-        for j in 0..n {
-            if strength_in[j] <= 0.0 {
-                y[j] = 0.0;
-                continue;
-            }
-            let mut pred = 0.0;
-            let mut dpred = 0.0;
-            for i in 0..n {
-                if mask.is_masked(i, j) {
-                    continue;
-                }
-                let q = (x[i] * y[j]).min(q_max);
-                if q <= 0.0 {
-                    continue;
-                }
-                let omq = 1.0 - q;
-                pred += m * q / omq;
-                // d/dy[j] of M*x[i]*y[j]/(1-x[i]*y[j]) = M*x[i]/(1-q)^2
-                dpred += m * x[i] / (omq * omq);
-            }
-            if dpred > 1e-15 {
-                let step = (strength_in[j] - pred) / dpred;
-                let new_y = (y[j] + step).max(1e-15);
-                y[j] = new_y;
-            }
-        }
-
-        // Update x[i]: target s_out[i]
-        for i in 0..n {
-            if strength_out[i] <= 0.0 {
-                x[i] = 0.0;
-                continue;
-            }
-            let mut pred = 0.0;
-            let mut dpred = 0.0;
-            for j in 0..n {
-                if mask.is_masked(i, j) {
-                    continue;
-                }
-                let q = (x[i] * y[j]).min(q_max);
-                if q <= 0.0 {
-                    continue;
-                }
-                let omq = 1.0 - q;
-                pred += m * q / omq;
-                dpred += m * y[j] / (omq * omq);
-            }
-            if dpred > 1e-15 {
-                let step = (strength_out[i] - pred) / dpred;
-                let new_x = (x[i] + step).max(1e-15);
-                x[i] = new_x;
-            }
-        }
-
-        // Clamp q products
-        for i in 0..n {
-            for j in 0..n {
-                if mask.is_masked(i, j) {
-                    continue;
-                }
-                if x[i] * y[j] >= q_max {
-                    let scale = (q_max * 0.99) / (x[i] * y[j]);
-                    x[i] *= scale.sqrt();
-                    y[j] *= scale.sqrt();
-                }
-            }
-        }
-
-        // Convergence check
-        let max_delta = x
-            .iter()
-            .zip(x_old.iter())
-            .chain(y.iter().zip(y_old.iter()))
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0_f64, f64::max);
-        if max_delta < tolerance {
-            return super::FitResult {
-                x,
-                y,
-                converged: true,
-                iterations: iter + 1,
-            };
-        }
-    }
-
+    let r = super::margins::fit(
+        super::joint::Family::W(layers),
+        strength_out,
+        strength_in,
+        mask,
+        None,
+        tolerance,
+        max_iterations,
+    );
     super::FitResult {
-        x,
-        y,
-        converged: false,
-        iterations: max_iterations,
+        x: r.x,
+        y: r.y,
+        converged: r.converged,
+        iterations: r.iterations,
     }
 }
 
@@ -407,7 +304,7 @@ pub fn fit_strength_geometric(
         tolerance: opts.tolerance,
         max_iterations: opts.max_iterations,
     };
-    let result = super::w_lbfgs::fit_strength_w_newton(strength_out, strength_in, 1, &cost_opts);
+    let result = super::w_newton::fit_strength_w_newton(strength_out, strength_in, 1, &cost_opts);
     newton_to_w_strength_result(result, 1, strength_out, strength_in, opts)
 }
 
@@ -425,7 +322,7 @@ pub fn fit_strength_negative_binomial(
         max_iterations: opts.max_iterations,
     };
     let result =
-        super::w_lbfgs::fit_strength_w_newton(strength_out, strength_in, layers, &cost_opts);
+        super::w_newton::fit_strength_w_newton(strength_out, strength_in, layers, &cost_opts);
     newton_to_w_strength_result(result, layers, strength_out, strength_in, opts)
 }
 
@@ -439,7 +336,7 @@ pub fn fit_strength_edges_geometric(
 ) -> WStrengthEdgesFitResult {
     let n = strength_out.len();
     let mask = PairMask::from_self_loops(n, opts.self_loops);
-    super::w_lbfgs::fit_strength_edges_w_lbfgs(
+    super::w_newton::fit_strength_edges_w_newton(
         strength_out,
         strength_in,
         target_edges,
@@ -461,7 +358,7 @@ pub fn fit_strength_edges_negative_binomial(
 ) -> WStrengthEdgesFitResult {
     let n = strength_out.len();
     let mask = PairMask::from_self_loops(n, opts.self_loops);
-    super::w_lbfgs::fit_strength_edges_w_lbfgs(
+    super::w_newton::fit_strength_edges_w_newton(
         strength_out,
         strength_in,
         target_edges,
@@ -627,7 +524,7 @@ fn fit_strength_degree_w(
         };
     }
 
-    let (x, y, z, w, converged, iterations) = super::w_lbfgs::fit_strength_degree_w_newton(
+    let (x, y, z, w, converged, iterations) = super::w_newton::fit_strength_degree_w_newton(
         strength_out,
         strength_in,
         degree_out,
@@ -737,6 +634,8 @@ fn newton_to_w_strength_result(
 use super::b::balance_degree_bernoulli;
 
 pub struct DegreeEventsFitResult {
+    pub boundary: Vec<(usize, f64)>,
+    pub feasible: bool,
     pub x: Vec<f64>,
     pub y: Vec<f64>,
     pub q: f64,
@@ -745,38 +644,11 @@ pub struct DegreeEventsFitResult {
     pub iterations: usize,
 }
 
-/// Solve q from positive geometric mean = 1/(1-q) = avg_weight.
-fn solve_ztg_q(avg_weight: f64) -> f64 {
-    // positive geometric mean = 1/(1-q), so q = 1 - 1/avg_weight
-    (1.0 - 1.0 / avg_weight).clamp(0.0, 1.0 - 1e-15)
-}
-
-/// Solve q from positive negative binomial(M) mean = Mq/((1-q)(1-(1-q)^M)) = avg_weight via bisection.
-fn solve_ztnb_q(avg_weight: f64, layers: u32) -> f64 {
-    let m = f64::from(layers);
-    let mut low = 1e-15_f64;
-    let mut high = 1.0 - 1e-15_f64;
-    for _ in 0..200 {
-        let mid = 0.5 * (low + high);
-        let p0 = (1.0 - mid).powi(layers as i32);
-        let val = m * mid / ((1.0 - mid) * (1.0 - p0));
-        if val < avg_weight {
-            low = mid;
-        } else {
-            high = mid;
-        }
-        if high - low < 1e-15 {
-            break;
-        }
-    }
-    0.5 * (low + high)
-}
-
 /// Fit the W degree-events geometric model.
 ///
 /// Decomposes into:
 /// 1. Solve q from positive geometric mean = T/E (analytic).
-/// 2. Fit occupation via standard Bernoulli degree IPF.
+/// 2. Fit occupation via standard Bernoulli Newton-CG.
 #[must_use]
 pub fn fit_degree_events_geometric(
     degree_out: &[f64],
@@ -789,24 +661,35 @@ pub fn fit_degree_events_geometric(
     let e: f64 = degree_out.iter().sum();
     let t = total_events as f64;
     let avg_weight = if e > 0.0 { t / e } else { 1.0 };
-    let q = solve_ztg_q(avg_weight);
+    let rate = super::edges_events::positive_rate(
+        crate::distribution::OccupationFamily::Geometric,
+        avg_weight,
+        max_iterations,
+    );
+    let (q, ok, steps) = rate.unwrap_or((0., false, 0));
     let fit =
         balance_degree_bernoulli(degree_out, degree_in, self_loops, tolerance, max_iterations);
     DegreeEventsFitResult {
+        boundary: fit.boundary,
+        feasible: fit.feasible
+            && !matches!(
+                rate,
+                Err(super::edges_events::EdgesEventsFitError::MeanOutOfSupport)
+            ),
         x: fit.x,
         y: fit.y,
         q,
         positive_mean: avg_weight,
-        converged: fit.converged,
-        iterations: fit.iterations,
+        converged: fit.converged && ok,
+        iterations: fit.iterations.max(steps),
     }
 }
 
 /// Fit the W degree-events negative binomial(M) model.
 ///
 /// Decomposes into:
-/// 1. Solve q from positive negative binomial(M) mean = T/E via bisection.
-/// 2. Fit occupation via standard Bernoulli degree IPF.
+/// 1. Solve q from positive negative binomial(M) mean = T/E via Newton.
+/// 2. Fit occupation via standard Bernoulli Newton-CG.
 #[must_use]
 pub fn fit_degree_events_negative_binomial(
     degree_out: &[f64],
@@ -820,16 +703,27 @@ pub fn fit_degree_events_negative_binomial(
     let e: f64 = degree_out.iter().sum();
     let t = total_events as f64;
     let avg_weight = if e > 0.0 { t / e } else { 1.0 };
-    let q = solve_ztnb_q(avg_weight, layers);
+    let rate = super::edges_events::positive_rate(
+        crate::distribution::OccupationFamily::NegativeBinomial(layers),
+        avg_weight,
+        max_iterations,
+    );
+    let (q, ok, steps) = rate.unwrap_or((0., false, 0));
     let fit =
         balance_degree_bernoulli(degree_out, degree_in, self_loops, tolerance, max_iterations);
     DegreeEventsFitResult {
+        boundary: fit.boundary,
+        feasible: fit.feasible
+            && !matches!(
+                rate,
+                Err(super::edges_events::EdgesEventsFitError::MeanOutOfSupport)
+            ),
         x: fit.x,
         y: fit.y,
         q,
         positive_mean: avg_weight,
-        converged: fit.converged,
-        iterations: fit.iterations,
+        converged: fit.converged && ok,
+        iterations: fit.iterations.max(steps),
     }
 }
 

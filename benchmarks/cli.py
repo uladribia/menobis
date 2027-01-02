@@ -11,8 +11,11 @@ and parallelism factor (CPU/wall ratio).
 from __future__ import annotations
 
 import json
+import multiprocessing
+import sys
 import time
 import tracemalloc
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Annotated, Any
@@ -20,6 +23,7 @@ from typing import Annotated, Any
 import numpy as np
 import typer
 
+from benchmarks.certificates import certify as _compute_precision
 from menobis.data.frames import EdgeTable
 from menobis.models.spec import Constraint, Ensemble, ModelFamily
 from menobis.routing import (
@@ -35,6 +39,7 @@ from menobis.utilities.synthetic import (
 
 app = typer.Typer(help="MENoBiS PA-geographic E2E benchmarks.")
 
+PCG_MODES = ("full-diagonal", "reduced-diagonal", "reduced-block")
 FAMILIES: tuple[str, ...] = ("me", "b", "w")
 CONSTRAINTS: tuple[str, ...] = (
     "strength",
@@ -97,6 +102,22 @@ class BenchmarkRow:
     gamma_iterations: int | None = None
     status: str = "ok"
     message: str = ""
+    layers: int | None = None
+    seed: int | None = None
+    certified: bool | None = None
+    event_count_err: float | None = None
+    max_scaled_error: float | None = None
+    worst_moment: str | None = None
+    max_q: float | None = None
+    pcg_mode: str | None = None
+    joint_variables: int | None = None
+    joint_active: int | None = None
+    joint_evaluations: int | None = None
+    hessian_products: int | None = None
+    newton_steps: int | None = None
+    rejected_trials: int | None = None
+    pcg_blocks: int | None = None
+    pcg_fallbacks: int | None = None
     # Microcanonical (Phase III) metrics
     construction_time_s: float = 0.0
     repair_time_s: float = 0.0
@@ -115,15 +136,14 @@ class BenchmarkRow:
 
 
 def _get_rss_mb() -> float:
-    """Read VmRSS from /proc/self/status (Linux)."""
+    """Process high water mark in MiB, including native allocations."""
     try:
-        with Path("/proc/self/status").open() as f:
-            for line in f:
-                if line.startswith("VmRSS:"):
-                    return int(line.split()[1]) / 1024.0
-    except (OSError, ValueError):
-        pass
-    return 0.0
+        import resource
+
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        return peak / (1024**2 if sys.platform == "darwin" else 1024)
+    except ImportError:
+        return 0.0
 
 
 def _measure(fn, *, track_memory: bool = True) -> tuple[Any, Measurement]:
@@ -131,12 +151,16 @@ def _measure(fn, *, track_memory: bool = True) -> tuple[Any, Measurement]:
     if track_memory:
         tracemalloc.start()
         tracemalloc.reset_peak()
-    rss_before = _get_rss_mb()
 
     wall_start = time.perf_counter()
     cpu_start = time.process_time()
 
-    result = fn()
+    try:
+        result = fn()
+    except BaseException:
+        if track_memory:
+            tracemalloc.stop()
+        raise
 
     wall_elapsed = time.perf_counter() - wall_start
     cpu_elapsed = time.process_time() - cpu_start
@@ -147,8 +171,7 @@ def _measure(fn, *, track_memory: bool = True) -> tuple[Any, Measurement]:
         tracemalloc.stop()
         python_peak_mb = peak_bytes / 1e6
 
-    rss_after = _get_rss_mb()
-    rss_delta = max(0.0, rss_after - rss_before)
+    peak = _get_rss_mb() if track_memory else 0.
 
     parallel_factor = cpu_elapsed / wall_elapsed if wall_elapsed > 0.001 else 1.0
 
@@ -157,7 +180,7 @@ def _measure(fn, *, track_memory: bool = True) -> tuple[Any, Measurement]:
         cpu_seconds=cpu_elapsed,
         parallel_factor=parallel_factor,
         memory_python_peak_mb=python_peak_mb,
-        memory_rss_peak_mb=rss_delta,
+        memory_rss_peak_mb=peak,
     )
 
 
@@ -195,6 +218,7 @@ def _fit_case(
     *,
     self_loops: bool,
     tolerance: float,
+    layers: int = 1,
     known_fraction: float = 0.0,
     seed: int = 0,
 ):
@@ -229,8 +253,7 @@ def _fit_case(
         kwargs["target_edges"] = c.total_edges
         kwargs["total_events"] = c.total_events
         kwargs["node_count"] = len(c.strength_out)
-    if family == "b":
-        kwargs["layers"] = c.binomial_layers
+    kwargs["layers"] = c.binomial_layers if family == "b" else layers
 
     if known_fraction > 0.0:
         n_known = max(1, int(known_fraction * network.edges.num_edges))
@@ -261,14 +284,15 @@ def _sample_case(family: str, constraint: str, fit, network, c, seed: int) -> Ed
     return sample_model(**kwargs)
 
 
-def _filter_case(family, constraint, sample, fit, network, c, alpha):
+def _filter_case(family, constraint, sample, fit, network, c, alpha, absent=False):
     """Filter one sample via the unified router."""
     kwargs: dict[str, Any] = {
         "family": _FAMILY_MAP[family],
         "constraint": _CONSTRAINT_MAP[constraint],
         "fit": fit,
         "alpha": alpha,
-        "tail": "upper",
+        "tail": "lower" if absent else "upper",
+        "detect_absent": absent,
     }
     if family == "b":
         kwargs["layers"] = c.binomial_layers
@@ -276,279 +300,6 @@ def _filter_case(family, constraint, sample, fit, network, c, alpha):
         kwargs["coord_x"] = network.x
         kwargs["coord_y"] = network.y
     return filter_model(sample, **kwargs)
-
-
-# --- Precision computation ---
-
-
-def _compute_partial_precision(
-    fit, constraint: str, c, network, *, self_loops: bool
-) -> dict[str, float | None]:
-    """Compute precision for a PartialFitResult (source/target/rate format).
-
-    The partial fit returns expected rates for free (fitted) pairs.
-    Known pairs are edges present in network.edges but not in the free-pair
-    list; they contribute their observed occupation numbers directly.
-    """
-    result: dict[str, float | None] = {
-        "max_s_out_err": None,
-        "max_s_in_err": None,
-        "rel_s_err": None,
-        "max_k_out_err": None,
-        "max_k_in_err": None,
-        "edge_count_err": None,
-        "cost_err": None,
-    }
-
-    fit_src = np.asarray(fit.source, dtype=np.int64)
-    fit_tgt = np.asarray(fit.target, dtype=np.int64)
-    fit_rate = np.asarray(fit.intensity, dtype=np.float64)
-
-    # Build a lookup set of free (source, target) pairs
-    free_pairs: set[tuple[int, int]] = set()
-    for i in range(len(fit_src)):
-        free_pairs.add((int(fit_src[i]), int(fit_tgt[i])))
-
-    # Determine total node count
-    max_node = 0
-    if len(fit_src) > 0:
-        max_node = max(max_node, int(fit_src.max()), int(fit_tgt.max()))
-    if network.edges is not None and len(network.edges) > 0:
-        max_node = max(
-            max_node,
-            int(network.edges.source.max()),
-            int(network.edges.target.max()),
-        )
-    n = max(max_node + 1, len(c.strength_out))
-
-    # 1. Expected strengths from free-pair rates
-    s_out = np.zeros(n, dtype=np.float64)
-    s_in = np.zeros(n, dtype=np.float64)
-    np.add.at(s_out, fit_src, fit_rate)
-    np.add.at(s_in, fit_tgt, fit_rate)
-
-    # 2. Add known-pair contributions (edges in network but NOT in free pairs)
-    for i_edge in range(len(network.edges)):
-        s = int(network.edges.source[i_edge])
-        t = int(network.edges.target[i_edge])
-        w = float(network.edges.occ_num[i_edge])
-        if (s, t) not in free_pairs:
-            s_out[s] += w
-            s_in[t] += w
-
-    # Strength errors
-    max_s = max(float(c.strength_out.max()), float(c.strength_in.max()), 1.0)
-    s_out_err = float(np.abs(s_out[: len(c.strength_out)] - c.strength_out).max())
-    s_in_err = float(np.abs(s_in[: len(c.strength_in)] - c.strength_in).max())
-    result["max_s_out_err"] = s_out_err
-    result["max_s_in_err"] = s_in_err
-    result["rel_s_err"] = max(s_out_err, s_in_err) / max_s
-
-    # Edge count: known edges are counted as 1 each (occupied).
-    # Free pairs contribute P(t_ij > 0). For ME/Poisson free pairs
-    # (non-ZI), this is 1 - exp(-rate). For ZI free pairs, this is
-    # approximate. Known pairs count as 1.
-    if constraint == "strength-edges":
-        total_edges = float(len(network.edges) - len(free_pairs))  # known edges
-        total_edges += float(np.sum(1.0 - np.exp(-fit_rate)))
-        result["edge_count_err"] = abs(total_edges - c.total_edges)
-
-    # Cost: free + known pairs, each priced by Euclidean distance
-    if constraint == "strength-cost":
-        total_cost = 0.0
-        for i in range(len(fit_src)):
-            s, t = int(fit_src[i]), int(fit_tgt[i])
-            if not self_loops and s == t:
-                continue
-            d = float(
-                np.hypot(
-                    float(network.x[s]) - float(network.x[t]),
-                    float(network.y[s]) - float(network.y[t]),
-                )
-            )
-            total_cost += float(fit_rate[i]) * d
-        for i_edge in range(len(network.edges)):
-            s = int(network.edges.source[i_edge])
-            t = int(network.edges.target[i_edge])
-            if (s, t) in free_pairs:
-                continue
-            if not self_loops and s == t:
-                continue
-            d = float(
-                np.hypot(
-                    float(network.x[s]) - float(network.x[t]),
-                    float(network.y[s]) - float(network.y[t]),
-                )
-            )
-            total_cost += float(network.edges.occ_num[i_edge]) * d
-        result["cost_err"] = abs(total_cost - c.total_cost)
-
-    return result
-
-
-def _compute_precision(
-    fit, constraint: str, constraints_data, network, *, self_loops: bool
-) -> dict[str, float | None]:
-    """Compute constraint precision metrics from the fitted model.
-
-    Recomputes expected strengths/degrees/edges from fitted multipliers
-    for all constraint types, giving consistent reporting.
-    """
-    c = constraints_data
-    result: dict[str, float | None] = {
-        "max_s_out_err": None,
-        "max_s_in_err": None,
-        "rel_s_err": None,
-        "max_k_out_err": None,
-        "max_k_in_err": None,
-        "edge_count_err": None,
-        "cost_err": None,
-    }
-
-    # PartialFitResult: use source/target/rate based computation
-    if not hasattr(fit, "x") or fit.x is None:
-        if hasattr(fit, "source") and fit.source is not None and len(fit.source) > 0:
-            return _compute_partial_precision(
-                fit, constraint, c, network, self_loops=self_loops
-            )
-        return result
-
-    x, y = np.asarray(fit.x), np.asarray(fit.y)
-    n = len(x)
-    layers = getattr(fit, "layers", 1) or 1
-    m = float(layers)
-    family = getattr(fit, "family", None) or "poisson"
-
-    # Determine lam (for edges constraints) and z/w (for degree constraints)
-    lam = getattr(fit, "lam", None)
-    z = np.asarray(fit.z) if hasattr(fit, "z") and fit.z is not None else None
-    w = np.asarray(fit.w) if hasattr(fit, "w") and fit.w is not None else None
-    gamma = getattr(fit, "gamma", None)
-
-    # Build expected strengths, degrees, edge count from multipliers
-    s_out = np.zeros(n)
-    s_in = np.zeros(n)
-    k_out = np.zeros(n)
-    k_in = np.zeros(n)
-    total_edges = 0.0
-    total_cost = 0.0
-
-    for i in range(n):
-        for j in range(n):
-            if not self_loops and i == j:
-                continue
-
-            # Compute q_ij
-            if constraint == "strength-cost" and gamma is not None:
-                d = float(
-                    np.hypot(network.x[i] - network.x[j], network.y[i] - network.y[j])
-                )
-                q = float(x[i] * y[j]) * np.exp(-gamma * d)
-            else:
-                q = float(x[i] * y[j])
-
-            if q <= 0.0:
-                continue
-
-            # Compute expected occ_num and occupation based on family + constraint
-            if constraint == "strength" or constraint == "strength-cost":
-                # Non-ZI: independent statistics
-                if "binomial" in family or "Binomial" in str(type(fit)):
-                    occ_num = m * q / (1.0 + q)
-                    occ = 1.0  # not ZI
-                elif "geometric" in family or "Geometric" in str(type(fit)):
-                    if q >= 1.0:
-                        continue
-                    occ_num = m * q / (1.0 - q)
-                    occ = 1.0
-                else:
-                    # ME/Poisson
-                    occ_num = q
-                    occ = 1.0
-            elif constraint == "strength-edges":
-                # ZI with scalar lam
-                if lam is None:
-                    continue
-                if "binomial" in family or "Binomial" in str(type(fit)):
-                    g = (1.0 + q) ** layers - 1.0
-                    den = 1.0 + lam * g
-                    occ = lam * g / den
-                    occ_num = lam * m * q * (1.0 + q) ** (layers - 1) / den
-                elif "geometric" in family or "Geometric" in str(type(fit)):
-                    if q >= 1.0:
-                        continue
-                    g = (1.0 - q) ** (-layers) - 1.0
-                    den = 1.0 + lam * g
-                    occ = lam * g / den
-                    occ_num = lam * m * q * (1.0 - q) ** (-layers - 1) / den
-                else:
-                    # ME
-                    exp_q = np.exp(q)
-                    g = exp_q - 1.0
-                    den = 1.0 + lam * g
-                    occ = lam * g / den
-                    occ_num = lam * q * exp_q / den
-            elif constraint == "strength-degree":
-                # ZI with per-node z/w
-                if z is None or w is None:
-                    continue
-                v = float(z[i] * w[j])
-                if v <= 0.0:
-                    continue
-                if "binomial" in family or "Binomial" in str(type(fit)):
-                    g = (1.0 + q) ** layers - 1.0
-                    den = 1.0 + v * g
-                    occ = v * g / den
-                    occ_num = v * m * q * (1.0 + q) ** (layers - 1) / den
-                elif "geometric" in family or "Geometric" in str(type(fit)):
-                    if q >= 1.0:
-                        continue
-                    g = (1.0 - q) ** (-layers) - 1.0
-                    den = 1.0 + v * g
-                    occ = v * g / den
-                    occ_num = v * m * q * (1.0 - q) ** (-layers - 1) / den
-                else:
-                    # ME
-                    exp_q = np.exp(q)
-                    g = exp_q - 1.0
-                    den = 1.0 + v * g
-                    occ = v * g / den
-                    occ_num = v * q * exp_q / den
-            else:
-                continue
-
-            s_out[i] += occ_num
-            s_in[j] += occ_num
-            k_out[i] += occ
-            k_in[j] += occ
-            total_edges += occ
-            if constraint == "strength-cost" and gamma is not None:
-                d = float(
-                    np.hypot(network.x[i] - network.x[j], network.y[i] - network.y[j])
-                )
-                total_cost += occ_num * d
-
-    # Compute errors
-    max_s = max(c.strength_out.max(), c.strength_in.max(), 1.0)
-    s_out_err = float(np.abs(s_out - c.strength_out).max())
-    s_in_err = float(np.abs(s_in - c.strength_in).max())
-    result["max_s_out_err"] = s_out_err
-    result["max_s_in_err"] = s_in_err
-    result["rel_s_err"] = max(s_out_err, s_in_err) / max_s
-
-    if constraint == "strength-degree":
-        k_out_err = float(np.abs(k_out - c.degree_out).max())
-        k_in_err = float(np.abs(k_in - c.degree_in).max())
-        result["max_k_out_err"] = k_out_err
-        result["max_k_in_err"] = k_in_err
-
-    if constraint == "strength-edges":
-        result["edge_count_err"] = abs(total_edges - c.total_edges)
-
-    if constraint == "strength-cost":
-        result["cost_err"] = abs(total_cost - c.total_cost)
-
-    return result
 
 
 # --- Main benchmark runner ---
@@ -576,6 +327,11 @@ def _format_row(row: BenchmarkRow) -> str:
         f"{row.known_pair_fraction * 100:.0f}" if row.known_pair_fraction > 0 else "0"
     )
     micro_str = ""
+    if row.pcg_mode and row.stage == "fit":
+        micro_str = (
+            f" [{row.pcg_mode} active={row.joint_active}/{row.joint_variables}"
+            f" products={row.hessian_products} rejects={row.rejected_trials}]"
+        )
     if row.construction_time_s or row.mcmc_proposals:
         parts = []
         if row.construction_time_s:
@@ -609,7 +365,8 @@ def _format_row(row: BenchmarkRow) -> str:
         if parts:
             micro_str = " [" + " ".join(parts) + "]"
     return (
-        f"{row.stage:<12} {row.node_count:>5} {row.family:<3} {row.constraint:<16} "
+        f"{row.stage:<15} {row.node_count:>5} {row.family:<3} "
+        f"{row.layers or '-':>4} {row.constraint:<16} "
         f"{row.regime:<9} {kp_str:>4} {row.wall_seconds:>8.4f} {row.cpu_seconds:>8.4f} "
         f"{row.parallel_factor:>5.1f} {row.memory_python_peak_mb:>6.1f} "
         f"{row.memory_rss_peak_mb:>7.1f} {conv_str:>5} {iters_str:>6} "
@@ -620,7 +377,7 @@ def _format_row(row: BenchmarkRow) -> str:
 def _print_header() -> None:
     """Print the table header."""
     header = (
-        f"{'stage':<12} {'N':>5} {'fam':<3} {'constraint':<16} {'regime':<9} "
+        f"{'stage':<15} {'N':>5} {'fam':<3} {'M':>4} {'constraint':<16} {'regime':<9} "
         f"{'kp%':>4} {'wall(s)':>8} {'cpu(s)':>8} {'parX':>5} "
         f"{'py_MB':>6} {'rss_MB':>7} {'conv':>5} {'iters':>6} "
         f"{'max_s_err':>10} {'max_k_err':>10} {'edge_err':>10} {'cost_err':>10} {'status':<8}"
@@ -641,11 +398,13 @@ def run_benchmark(
     filter_samples: int,
     alpha: float,
     track_memory: bool,
-    tol_sparse: float = 1e-6,
-    tol_dense: float = 1e-6,
-    tol_saturated: float = 1e-6,
+    tol_sparse: float = 1e-7,
+    tol_dense: float = 1e-7,
+    tol_saturated: float = 1e-7,
     fit_only: bool = False,
     verbose: bool = True,
+    w_layers: tuple[int, ...] = (1, 4),
+    pcg_modes: tuple[str, ...] = ("reduced-block",),
 ) -> list[BenchmarkRow]:
     """Run the benchmark matrix."""
     if verbose:
@@ -658,15 +417,15 @@ def run_benchmark(
 
     rows: list[BenchmarkRow] = []
 
-    for n_index, node_count in enumerate(nodes):
+    for node_count in nodes:
         for regime in regimes:
             params = _regime_params(regime, node_count)
 
             # Generate network
             net, gen_m = _measure(
-                lambda _nc=node_count, _ni=n_index, _p=params: (
+                lambda _nc=node_count, _p=params: (
                     generate_pa_geographic_network(
-                        _nc, seed=seed + _ni, self_loops=self_loops, **_p
+                        _nc, seed=seed, self_loops=self_loops, **_p
                     )
                 ),
                 track_memory=track_memory,
@@ -700,207 +459,125 @@ def run_benchmark(
                             tolerance = tol_dense
                         else:
                             tolerance = tol_saturated
-                        cell_rows = _run_one_cell(
-                            family=family,
-                            constraint=constraint,
-                            regime=regime,
-                            kp_fraction=kp_fraction,
-                            network=net,
-                            constraints_data=c,
-                            self_loops=self_loops,
-                            seed=seed,
-                            filter_samples=filter_samples,
-                            alpha=alpha,
-                            track_memory=track_memory,
-                            fit_only=fit_only,
-                            tolerance=tolerance,
+                        if kp_fraction and not constraint.startswith("strength"):
+                            # Only the four strength routes accept fixed pairs.
+                            continue
+                        variants = w_layers if family == "w" else (
+                            c.binomial_layers if family == "b" else 1,
                         )
-                        for r in cell_rows:
-                            _emit(r)
+                        for layers in variants:
+                            options = dict(
+                                family=family, constraint=constraint, regime=regime,
+                                kp_fraction=kp_fraction, network=net, constraints_data=c,
+                                self_loops=self_loops, seed=seed, layers=layers,
+                                filter_samples=filter_samples, alpha=alpha,
+                                track_memory=track_memory, fit_only=fit_only,
+                                tolerance=tolerance,
+                            )
+                            modes = pcg_modes if constraint == "strength-degree" else (None,)
+                            for mode in modes:
+                                # Keep each run isolated, including the comparison arms.
+                                with ProcessPoolExecutor(
+                                    max_workers=1, mp_context=multiprocessing.get_context("spawn")
+                                ) as pool:
+                                    cell_rows = pool.submit(
+                                        _run_one_cell, pcg_mode=mode, **options
+                                    ).result()
+                                for row in cell_rows:
+                                    _emit(row)
     return rows
 
 
 def _run_one_cell(
-    *,
-    family,
-    constraint,
-    regime,
-    kp_fraction,
-    network,
-    constraints_data,
-    self_loops,
-    seed,
-    filter_samples,
-    alpha,
-    track_memory,
-    fit_only,
-    tolerance,
+    *, family, constraint, regime, kp_fraction, network, constraints_data,
+    self_loops, seed, filter_samples, alpha, track_memory, fit_only,
+    tolerance, layers=1, pcg_mode=None,
 ) -> list[BenchmarkRow]:
-    """Run fit (+ optional sample + filter) for one matrix cell."""
-    rows: list[BenchmarkRow] = []
-    node_count = len(constraints_data.strength_out)
+    """Gate the sample and filter stages on independently certified moments."""
     c = constraints_data
-
-    # Fit
-    try:
-        fit, m = _measure(
-            lambda: _fit_case(
-                family,
-                constraint,
-                network,
-                c,
-                self_loops=self_loops,
-                tolerance=tolerance,
-                known_fraction=kp_fraction,
-                seed=seed,
-            ),
-            track_memory=track_memory,
-        )
-    except Exception as exc:
-        rows.append(
-            BenchmarkRow(
-                stage="fit",
-                node_count=node_count,
-                family=family,
-                constraint=constraint,
-                self_loops=self_loops,
-                regime=regime,
-                known_pair_fraction=kp_fraction,
-                status="error",
-                message=f"{type(exc).__name__}: {exc}",
-            )
-        )
-        return rows
-
-    if fit is None:
-        rows.append(
-            BenchmarkRow(
-                stage="fit",
-                node_count=node_count,
-                family=family,
-                constraint=constraint,
-                self_loops=self_loops,
-                regime=regime,
-                known_pair_fraction=kp_fraction,
-                status="unsupported",
-                message="partial not available for this family/constraint",
-            )
-        )
-        return rows
-
-    # Convergence info
-    converged = getattr(fit, "converged", None)
-    iterations = getattr(fit, "iterations", None)
-
-    # Precision
-    precision = _compute_precision(fit, constraint, c, network, self_loops=self_loops)
-
-    fit_row = BenchmarkRow(
-        stage="fit",
-        node_count=node_count,
-        family=family,
-        constraint=constraint,
-        self_loops=self_loops,
-        regime=regime,
-        known_pair_fraction=kp_fraction,
-        wall_seconds=m.wall_seconds,
-        cpu_seconds=m.cpu_seconds,
-        parallel_factor=m.parallel_factor,
-        memory_python_peak_mb=m.memory_python_peak_mb,
-        memory_rss_peak_mb=m.memory_rss_peak_mb,
-        converged=converged,
-        iterations=iterations,
-        max_iterations_hit=(iterations is not None and not converged),
-        **precision,
+    rows = []
+    dims = dict(
+        node_count=len(c.strength_out), family=family, constraint=constraint,
+        self_loops=self_loops, regime=regime, known_pair_fraction=kp_fraction,
+        seed=seed, layers=layers, pcg_mode=pcg_mode,
     )
-    rows.append(fit_row)
+    stage = "fit"
 
-    if fit_only or kp_fraction > 0:
-        return rows
+    def measure(name, fn):
+        nonlocal stage
+        stage = name
+        value, measurement = _measure(fn, track_memory=track_memory)
+        rows.append(BenchmarkRow(stage=name, **dims, **asdict(measurement)))
+        return value
 
-    # Sample
+    def fit_case():
+        return _fit_case(
+            family, constraint, network, c, self_loops=self_loops,
+            tolerance=tolerance, known_fraction=kp_fraction, seed=seed, layers=layers,
+        )
+
     try:
-        sample, sm = _measure(
-            lambda: _sample_case(family, constraint, fit, network, c, seed),
-            track_memory=track_memory,
-        )
-        rows.append(
-            BenchmarkRow(
-                stage="sample",
-                node_count=node_count,
-                family=family,
-                constraint=constraint,
-                self_loops=self_loops,
-                regime=regime,
-                known_pair_fraction=kp_fraction,
-                wall_seconds=sm.wall_seconds,
-                cpu_seconds=sm.cpu_seconds,
-                parallel_factor=sm.parallel_factor,
-                memory_python_peak_mb=sm.memory_python_peak_mb,
-                memory_rss_peak_mb=sm.memory_rss_peak_mb,
-                sampled_edges=sample.num_edges if sample else None,
-            )
-        )
+        if pcg_mode is None:
+            fit = measure("fit", fit_case)
+        else:
+            from menobis._menobis import _profile_joint
+
+            fit, counters = measure("fit", lambda: _profile_joint(pcg_mode, fit_case))
+            for key, value in counters.items():
+                setattr(rows[-1], key, value)
+        row = rows[-1]
+        row.converged = bool(fit.converged)
+        row.iterations = fit.iterations
+        row.max_iterations_hit = not row.converged and fit.iterations >= 10_000
+        row.certified = False
+        row.status = "uncertified"
+        metrics = measure("verify", lambda: _compute_precision(
+            fit, constraint, c, network, self_loops=self_loops,
+        ))
+        for key, value in metrics.items():
+            setattr(row, key, value)
+        if not fit.converged:
+            row.status = "budget" if row.max_iterations_hit else "numerical_failure"
+        elif not row.certified:
+            row.status = "moment_error"
+        else:
+            boundary = (getattr(fit, "boundary", ()) or any(getattr(fit, "limits", ()))
+                        or getattr(fit, "constant_weight", 0)
+                        or getattr(fit, "q", None) in (0., np.inf)
+                        or getattr(fit, "occupation", None) == 1.)
+            row.status = "boundary" if boundary else "ok"
+        rows[-1].certified = row.certified
+        rows[-1].status = row.status
+        if fit_only or not (row.certified and row.converged):
+            return rows
+
+        sample = measure("sample", lambda: _sample_case(family, constraint, fit, network, c, seed))
+        rows[-1].sampled_edges = sample.num_edges
+        measure("filter-observed", lambda: _filter_case(family, constraint, sample, fit, network, c, alpha))
+        # Empty observed input isolates the absent scan without timing another
+        # observed pass. Use the actual sample for the end-to-end FPR below.
+        empty = EdgeTable(sample.source[:0], sample.target[:0], sample.occ_num[:0])
+        measure("filter-absent", lambda: _filter_case(family, constraint, empty, fit, network, c, alpha, True))
+        if filter_samples:
+            def fpr():
+                fp = total = 0
+                for offset in range(filter_samples):
+                    draw = _sample_case(family, constraint, fit, network, c, seed + 10000 + offset)
+                    result = _filter_case(family, constraint, draw, fit, network, c, alpha)
+                    fp += result.upper.edges.num_edges
+                    total += draw.num_edges
+                return fp / max(total, 1)
+            rate = measure("filter-fpr", fpr)
+            rows[-1].false_positive_rate = rate
     except Exception as exc:
-        rows.append(
-            BenchmarkRow(
-                stage="sample",
-                node_count=node_count,
-                family=family,
-                constraint=constraint,
-                self_loops=self_loops,
-                regime=regime,
-                known_pair_fraction=kp_fraction,
-                status="error",
-                message=f"{type(exc).__name__}: {exc}",
-            )
-        )
-        return rows
-
-    # Filter FPR
-    if filter_samples > 0 and sample is not None:
-        try:
-            fp_total = 0
-            edge_total = 0
-            for offset in range(filter_samples):
-                null_sample = _sample_case(
-                    family, constraint, fit, network, c, seed + 10000 + offset
-                )
-                if null_sample is None:
-                    continue
-                result = _filter_case(
-                    family, constraint, null_sample, fit, network, c, alpha
-                )
-                fp_total += result.upper.edges.num_edges
-                edge_total += null_sample.num_edges
-            fpr = fp_total / max(edge_total, 1)
-            rows.append(
-                BenchmarkRow(
-                    stage="filter-fpr",
-                    node_count=node_count,
-                    family=family,
-                    constraint=constraint,
-                    self_loops=self_loops,
-                    regime=regime,
-                    known_pair_fraction=kp_fraction,
-                    false_positive_rate=fpr,
-                )
-            )
-        except Exception as exc:
-            rows.append(
-                BenchmarkRow(
-                    stage="filter-fpr",
-                    node_count=node_count,
-                    family=family,
-                    constraint=constraint,
-                    self_loops=self_loops,
-                    regime=regime,
-                    known_pair_fraction=kp_fraction,
-                    status="error",
-                    message=f"{type(exc).__name__}: {exc}",
-                )
-            )
-
+        status = "error"
+        if stage == "verify":
+            status = "numerical_failure"
+            rows[0].status = status
+        elif stage == "fit" and isinstance(exc, ValueError) and "infeasible" in str(exc):
+            status = "infeasible"
+        rows.append(BenchmarkRow(stage=stage, **dims, status=status,
+                                 message=f"{type(exc).__name__}: {exc}"))
     return rows
 
 
@@ -917,13 +594,17 @@ def all_command(
     ] = "me,b,w",
     constraints: Annotated[
         str, typer.Option("--constraints", help="Comma-separated constraints.")
-    ] = "strength,strength-cost,strength-edges,strength-degree",
+    ] = "strength,strength-cost,strength-edges,strength-degree,degree-events,edges-events",
     regimes: Annotated[
         str,
         typer.Option(
             "--regime", help="Comma-separated regimes: sparse,dense,saturated."
         ),
     ] = "dense",
+    w_layers: Annotated[str, typer.Option("--w-layers")] = "1,4",
+    pcg: Annotated[
+        str, typer.Option("--pcg", help="Strength-degree modes, comma-separated: " + ", ".join(PCG_MODES))
+    ] = "reduced-block",
     known_pairs: Annotated[
         str, typer.Option("--known-pairs", help="Comma-separated known-pair fractions.")
     ] = "0.0,0.05,0.20",
@@ -938,14 +619,14 @@ def all_command(
     ] = False,
     tol_sparse: Annotated[
         float, typer.Option("--tol-sparse", help="Solver tolerance for sparse regime.")
-    ] = 1e-6,
+    ] = 1e-7,
     tol_dense: Annotated[
         float, typer.Option("--tol-dense", help="Solver tolerance for dense regime.")
-    ] = 1e-6,
+    ] = 1e-7,
     tol_saturated: Annotated[
         float,
         typer.Option("--tol-saturated", help="Solver tolerance for saturated regime."),
-    ] = 1e-6,
+    ] = 1e-7,
     output: Annotated[Path, typer.Option("--output", "-o")] = Path(
         "benchmarks/results/e2e-modern.json"
     ),
@@ -960,6 +641,8 @@ def all_command(
         constraints=tuple(_parse_tokens(constraints, CONSTRAINTS, "constraint")),
         regimes=tuple(_parse_tokens(regimes, REGIMES, "regime")),
         known_pairs=tuple(_parse_floats(known_pairs)),
+        w_layers=tuple(_parse_ints(w_layers)),
+        pcg_modes=tuple(_parse_tokens(pcg, PCG_MODES, "PCG mode")),
         seed=seed,
         self_loops=self_loops,
         filter_samples=filter_samples,
@@ -978,26 +661,32 @@ def fit_command(
     families: Annotated[str, typer.Option("--families")] = "me,b,w",
     constraints: Annotated[
         str, typer.Option("--constraints")
-    ] = "strength,strength-cost,strength-edges,strength-degree",
+    ] = "strength,strength-cost,strength-edges,strength-degree,degree-events,edges-events",
     regimes: Annotated[str, typer.Option("--regime")] = "dense",
+    w_layers: Annotated[str, typer.Option("--w-layers")] = "1,4",
+    pcg: Annotated[
+        str, typer.Option("--pcg", help="Strength-degree modes, comma-separated: " + ", ".join(PCG_MODES))
+    ] = "reduced-block",
     known_pairs: Annotated[str, typer.Option("--known-pairs")] = "0.0,0.05,0.20",
     seed: Annotated[int, typer.Option("--seed")] = 10_000,
     self_loops: Annotated[bool, typer.Option("--self-loops/--no-self-loops")] = False,
     no_memory: Annotated[bool, typer.Option("--no-memory")] = False,
-    tol_sparse: Annotated[float, typer.Option("--tol-sparse")] = 1e-6,
-    tol_dense: Annotated[float, typer.Option("--tol-dense")] = 1e-6,
-    tol_saturated: Annotated[float, typer.Option("--tol-saturated")] = 1e-6,
+    tol_sparse: Annotated[float, typer.Option("--tol-sparse")] = 1e-7,
+    tol_dense: Annotated[float, typer.Option("--tol-dense")] = 1e-7,
+    tol_saturated: Annotated[float, typer.Option("--tol-saturated")] = 1e-7,
     output: Annotated[Path, typer.Option("--output", "-o")] = Path(
         "benchmarks/results/fit-modern.json"
     ),
 ) -> None:
-    """Run only the fit stage."""
+    """Run fitting and independent moment verification."""
     rows = run_benchmark(
         nodes=tuple(_parse_ints(nodes)),
         families=tuple(_parse_tokens(families, FAMILIES, "family")),
         constraints=tuple(_parse_tokens(constraints, CONSTRAINTS, "constraint")),
         regimes=tuple(_parse_tokens(regimes, REGIMES, "regime")),
         known_pairs=tuple(_parse_floats(known_pairs)),
+        w_layers=tuple(_parse_ints(w_layers)),
+        pcg_modes=tuple(_parse_tokens(pcg, PCG_MODES, "PCG mode")),
         seed=seed,
         self_loops=self_loops,
         filter_samples=0,
@@ -1019,9 +708,9 @@ def compare_command(
     seed: Annotated[int, typer.Option("--seed")] = 10_000,
     self_loops: Annotated[bool, typer.Option("--self-loops/--no-self-loops")] = False,
     no_memory: Annotated[bool, typer.Option("--no-memory")] = False,
-    tol_sparse: Annotated[float, typer.Option("--tol-sparse")] = 1e-6,
-    tol_dense: Annotated[float, typer.Option("--tol-dense")] = 1e-6,
-    tol_saturated: Annotated[float, typer.Option("--tol-saturated")] = 1e-6,
+    tol_sparse: Annotated[float, typer.Option("--tol-sparse")] = 1e-7,
+    tol_dense: Annotated[float, typer.Option("--tol-dense")] = 1e-7,
+    tol_saturated: Annotated[float, typer.Option("--tol-saturated")] = 1e-7,
 ) -> None:
     """Compare regimes side-by-side."""
     rows = run_benchmark(
@@ -1817,8 +1506,11 @@ def _save_and_display(
 
 def _print_summary(rows: list[BenchmarkRow]) -> None:
     """Print summary totals after streaming rows."""
-    converged_count = sum(1 for r in rows if r.converged is True)
-    error_count = sum(1 for r in rows if r.status == "error")
+    converged_count = sum(1 for r in rows if r.converged is True and r.certified is not False)
+    # The fit row carries verification failures too.
+    error_count = sum(
+        1 for r in rows if r.stage != "verify" and r.status not in ("ok", "boundary")
+    )
     total_wall = sum(r.wall_seconds for r in rows)
     typer.echo(
         f"\nTotals: {len(rows)} rows | {converged_count} converged | {error_count} errors | wall={total_wall:.1f}s",
@@ -1831,12 +1523,12 @@ def _print_comparison(rows: list[BenchmarkRow]) -> None:
     fit_rows = [r for r in rows if r.stage == "fit"]
     by_key: dict[tuple, list[BenchmarkRow]] = {}
     for row in fit_rows:
-        key = (row.node_count, row.family, row.constraint)
+        key = (row.node_count, row.family, row.constraint, row.layers)
         by_key.setdefault(key, []).append(row)
 
     for key, group in sorted(by_key.items()):
-        n, fam, con = key
-        typer.echo(f"\nRegime Comparison (N={n}, {fam}, {con}):", err=True)
+        n, fam, con, layers = key
+        typer.echo(f"\nRegime Comparison (N={n}, {fam}, M={layers}, {con}):", err=True)
         for row in sorted(group, key=lambda r: r.regime):
             par_str = f"x{row.parallel_factor:.1f} par"
             iters_str = f"{row.iterations} iters" if row.iterations else "—"
@@ -1870,6 +1562,8 @@ def _parse_floats(value: str) -> list[float]:
 
 def _parse_tokens(value: str, allowed: tuple[str, ...], name: str) -> list[str]:
     result = [p.strip().lower() for p in value.split(",") if p.strip()]
+    if not result:
+        raise typer.BadParameter(f"expected at least one {name}")
     bad = sorted(set(result) - set(allowed))
     if bad:
         raise typer.BadParameter(f"unknown {name}: {','.join(bad)}")

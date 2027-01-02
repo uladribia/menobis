@@ -27,7 +27,6 @@ def filtering_case():
 
 
 _FAMILIES = [ModelFamily.ME, ModelFamily.B, ModelFamily.W]
-_LAYERS = {ModelFamily.ME: 1, ModelFamily.B: 12, ModelFamily.W: 1}
 
 
 @pytest.mark.parametrize("family", _FAMILIES)
@@ -50,7 +49,7 @@ def test_filtering_across_families_and_constraints(
     case = filtering_case
     net = case["network"]
     c = case["constraints"]
-    layers = _LAYERS[family]
+    layers = c.binomial_layers if family is ModelFamily.B else 1
 
     fit = fit_model(
         family=family,
@@ -80,7 +79,7 @@ def test_filtering_strength_cost(family, filtering_case) -> None:
     case = filtering_case
     net = case["network"]
     c = case["constraints"]
-    layers = _LAYERS[family]
+    layers = c.binomial_layers if family is ModelFamily.B else 1
 
     fit = fit_model(
         family=family,

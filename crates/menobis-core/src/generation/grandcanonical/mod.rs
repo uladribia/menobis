@@ -144,7 +144,7 @@ fn sample_model(model: SamplingModel<'_>, seed: u64) -> SampledNetwork {
     }
 }
 
-fn sample_provider<P>(provider: &P, seed: u64) -> SampledNetwork
+pub fn sample_provider<P>(provider: &P, seed: u64) -> SampledNetwork
 where
     P: PairDistributionProvider,
 {

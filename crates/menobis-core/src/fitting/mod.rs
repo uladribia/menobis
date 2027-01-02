@@ -1,17 +1,18 @@
 //! Lagrange multiplier fitting for MENoBiS null models.
 
 pub mod b;
-pub mod b_lbfgs;
+pub mod compact;
 pub mod edges_events;
 mod joint;
+pub mod joint_profile;
+mod margins;
 pub mod me;
-pub mod me_lbfgs;
 pub mod partial;
 pub mod strength_cost;
 pub(crate) mod support;
 pub mod types;
 pub mod w;
-pub mod w_lbfgs;
+pub mod w_newton;
 
 #[cfg(test)]
 use b::binary_probability;
@@ -20,15 +21,12 @@ pub use b::{
     balance_sparse_masked_strength_binomial, balance_strength_binomial,
     fit_strength_degree_binomial, fit_strength_edges_binomial,
 };
-pub use b_lbfgs::{fit_strength_degree_binomial_lbfgs, fit_strength_edges_binomial_lbfgs};
 pub use edges_events::{fit_edges_events, EdgesEventsFitError, EdgesEventsFitResult};
 pub use me::{
     balance_sparse_masked_strength_degree_poisson, balance_sparse_masked_strength_poisson,
     balance_strength_degree_poisson, balance_strength_edges_poisson, balance_strength_poisson,
-    balance_weighted_factors, fit_strength_cost_poisson_coordinates, fit_strength_poisson,
-    CostFitOptions,
+    fit_strength_cost_poisson_coordinates, fit_strength_poisson, CostFitOptions,
 };
-pub use me_lbfgs::{fit_strength_degree_poisson_lbfgs, fit_strength_edges_poisson_lbfgs};
 pub use partial::{
     fit_partial_degree, fit_partial_strength, fit_partial_strength_binomial,
     fit_partial_strength_cost_binomial_coordinates, fit_partial_strength_cost_coordinates,
@@ -53,9 +51,9 @@ pub use w::{
     independent_strength_residuals, strength_cost_residuals, strength_edges_residuals,
     DegreeEventsFitResult,
 };
-pub use w_lbfgs::{
-    fit_strength_cost_w_lbfgs, fit_strength_cost_w_lbfgs_masked, fit_strength_degree_w_newton,
-    fit_strength_degree_w_newton_masked, fit_strength_edges_w_lbfgs,
+pub use w_newton::{
+    fit_strength_cost_w_newton, fit_strength_cost_w_newton_masked, fit_strength_degree_w_newton,
+    fit_strength_degree_w_newton_masked, fit_strength_edges_w_newton,
 };
 
 #[cfg(test)]
@@ -151,8 +149,8 @@ mod tests {
         let k_in = vec![1.5, 1.3, 1.2];
         let result = balance_degree_bernoulli(&k_out, &k_in, false, 1e-8, 50000);
         assert!(result.converged, "degree-saturated Bernoulli must converge");
-        // Saturated node should have large multiplier
-        assert!(result.x[0] > 100.0);
+        assert_eq!(result.probability(0, 1), 1.);
+        assert_eq!(result.probability(0, 2), 1.);
     }
 
     #[test]
@@ -160,9 +158,12 @@ mod tests {
         use super::b::balance_strength_binomial;
         // Node 0 has strength = M*(N-1) = 3*2 = 6 (saturated, M=3, no self-loops)
         let s_out = vec![6.0, 2.0, 1.0];
-        let s_in = vec![4.0, 3.0, 2.0];
+        let s_in = vec![2.0, 4.0, 3.0];
+        let bad = balance_strength_binomial(&s_out, &[4., 3., 2.], 3, false, 1e-6, 50000);
+        assert!(!bad.feasible && !bad.converged);
         let result = balance_strength_binomial(&s_out, &s_in, 3, false, 1e-6, 50000);
         assert!(result.converged, "B-strength-saturated must converge");
-        assert!(result.x[0] > 100.0);
+        assert_eq!(result.probability(0, 1), 1.);
+        assert_eq!(result.probability(0, 2), 1.);
     }
 }

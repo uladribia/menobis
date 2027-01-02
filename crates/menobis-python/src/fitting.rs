@@ -1,3 +1,5 @@
+type BoundaryFit = (Vec<f64>, Vec<f64>, bool, usize, Vec<(usize, f64)>);
+type BoundaryEvents = (Vec<f64>, Vec<f64>, f64, f64, bool, usize, Vec<(usize, f64)>);
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
@@ -134,7 +136,7 @@ pub(crate) fn fit_degree_bernoulli(
     self_loops: bool,
     tolerance: f64,
     max_iterations: usize,
-) -> PyResult<FitPair> {
+) -> PyResult<BoundaryFit> {
     if degree_out.len() != degree_in.len() {
         return Err(PyValueError::new_err(
             "degree_out and degree_in must have same length",
@@ -147,7 +149,18 @@ pub(crate) fn fit_degree_bernoulli(
         tolerance,
         max_iterations,
     );
-    Ok((result.x, result.y, result.converged, result.iterations))
+    if !result.feasible {
+        return Err(PyValueError::new_err(
+            "infeasible binomial margins after peeling fixed pairs",
+        ));
+    }
+    Ok((
+        result.x,
+        result.y,
+        result.converged,
+        result.iterations,
+        result.boundary,
+    ))
 }
 
 #[pyfunction]
@@ -591,7 +604,7 @@ pub(crate) fn fit_strength_binomial(
     self_loops: bool,
     tolerance: f64,
     max_iterations: usize,
-) -> (Vec<f64>, Vec<f64>, bool, usize) {
+) -> PyResult<BoundaryFit> {
     let result = balance_strength_binomial(
         &strength_out,
         &strength_in,
@@ -600,7 +613,18 @@ pub(crate) fn fit_strength_binomial(
         tolerance,
         max_iterations,
     );
-    (result.x, result.y, result.converged, result.iterations)
+    if !result.feasible {
+        return Err(PyValueError::new_err(
+            "infeasible binomial margins after peeling fixed pairs",
+        ));
+    }
+    Ok((
+        result.x,
+        result.y,
+        result.converged,
+        result.iterations,
+        result.boundary,
+    ))
 }
 
 /// Fit the grand-canonical EDGES_EVENTS model (all families).
@@ -615,19 +639,7 @@ pub(crate) fn fit_edges_events(
     layers: u32,
     max_iterations: usize,
 ) -> PyResult<(f64, f64, f64, f64, bool, usize)> {
-    let occ_family = match family {
-        "poisson" => menobis_core::distribution::OccupationFamily::Poisson,
-        "binomial" => menobis_core::distribution::OccupationFamily::Binomial(layers),
-        "geometric" => menobis_core::distribution::OccupationFamily::Geometric,
-        "negative_binomial" => {
-            menobis_core::distribution::OccupationFamily::NegativeBinomial(layers)
-        }
-        other => {
-            return Err(PyValueError::new_err(format!(
-                "unknown occupation family: {other}"
-            )))
-        }
-    };
+    let occ_family = occupation(family, layers)?;
     let result = core_fit_edges_events(
         occ_family,
         total_edges,
@@ -655,7 +667,7 @@ pub(crate) fn fit_degree_events_geometric(
     self_loops: bool,
     tolerance: f64,
     max_iterations: usize,
-) -> (Vec<f64>, Vec<f64>, f64, f64, bool, usize) {
+) -> PyResult<BoundaryEvents> {
     let result = core_fit_degree_events_geometric(
         &degree_out,
         &degree_in,
@@ -664,14 +676,20 @@ pub(crate) fn fit_degree_events_geometric(
         tolerance,
         max_iterations,
     );
-    (
+    if !result.feasible {
+        return Err(PyValueError::new_err(
+            "infeasible binomial margins after peeling fixed pairs",
+        ));
+    }
+    Ok((
         result.x,
         result.y,
         result.q,
         result.positive_mean,
         result.converged,
         result.iterations,
-    )
+        result.boundary,
+    ))
 }
 
 #[pyfunction]
@@ -684,7 +702,7 @@ pub(crate) fn fit_degree_events_negative_binomial(
     self_loops: bool,
     tolerance: f64,
     max_iterations: usize,
-) -> (Vec<f64>, Vec<f64>, f64, f64, bool, usize) {
+) -> PyResult<BoundaryEvents> {
     let result = core_fit_degree_events_negative_binomial(
         &degree_out,
         &degree_in,
@@ -694,14 +712,20 @@ pub(crate) fn fit_degree_events_negative_binomial(
         tolerance,
         max_iterations,
     );
-    (
+    if !result.feasible {
+        return Err(PyValueError::new_err(
+            "infeasible binomial margins after peeling fixed pairs",
+        ));
+    }
+    Ok((
         result.x,
         result.y,
         result.q,
         result.positive_mean,
         result.converged,
         result.iterations,
-    )
+        result.boundary,
+    ))
 }
 
 type PartialResult = (Vec<u64>, Vec<u64>, Vec<f64>, bool, usize);
@@ -1181,4 +1205,31 @@ pub(crate) fn fit_partial_strength_degree_w_full(
         r.converged,
         r.iterations,
     )
+}
+
+fn occupation(family: &str, layers: u32) -> PyResult<menobis_core::distribution::OccupationFamily> {
+    Ok(match family {
+        "poisson" => menobis_core::distribution::OccupationFamily::Poisson,
+        "binomial" => menobis_core::distribution::OccupationFamily::Binomial(layers),
+        "geometric" => menobis_core::distribution::OccupationFamily::Geometric,
+        "negative_binomial" => {
+            menobis_core::distribution::OccupationFamily::NegativeBinomial(layers)
+        }
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown occupation family: {other}"
+            )))
+        }
+    })
+}
+
+#[pyfunction]
+pub(crate) fn positive_rate(
+    family: &str,
+    target: f64,
+    layers: u32,
+    budget: usize,
+) -> PyResult<(f64, bool, usize)> {
+    menobis_core::fitting::edges_events::positive_rate(occupation(family, layers)?, target, budget)
+        .map_err(|e| PyValueError::new_err(e.to_string()))
 }

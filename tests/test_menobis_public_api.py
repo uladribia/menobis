@@ -188,9 +188,10 @@ def test_fit_result_dataclass_fields() -> None:
             "iterations",
         },
         PartialFitResult: {
-            "source",
-            "target",
-            "intensity",
+            "x",
+            "y",
+            "fixed",
+            "layers",
             "constraint",
             "family",
             "self_loops",
@@ -198,6 +199,8 @@ def test_fit_result_dataclass_fields() -> None:
             "iterations",
         },
     }
+    for name in ("source", "target", "intensity"):
+        assert isinstance(getattr(PartialFitResult, name), property)
     for cls, required in expected.items():
         actual = {f.name for f in fields(cls) if not f.name.startswith("_")}  # type: ignore
         missing = required - actual

@@ -1,13 +1,12 @@
 //! Multi-edge (ME/Poisson-family) fitting routines.
 
-use super::b::binary_probability;
-use super::support::{coord_distance, max_abs_delta, max_pair_delta};
+use super::joint::Family;
 use super::{FitResult, StrengthCostFitResult, StrengthDegreeFitResult, StrengthEdgesFitResult};
 use crate::constraints::mask::PairMask;
 
 /// Fit exact grand-canonical ME fixed-strength-and-edge-count zero-inflated constraints.
 ///
-/// Uses L-BFGS optimization of the NLL dual with 2N+1 parameters.
+/// Uses damped Newton-CG on the dual with 2N+1 parameters.
 #[must_use]
 pub fn balance_strength_edges_poisson(
     strength_out: &[f64],
@@ -19,7 +18,7 @@ pub fn balance_strength_edges_poisson(
 ) -> StrengthEdgesFitResult {
     let n = strength_out.len();
     let mask = PairMask::from_self_loops(n, self_loops);
-    super::me_lbfgs::fit_strength_edges_poisson_lbfgs(
+    Family::Me.fit_edges(
         strength_out,
         strength_in,
         target_edges,
@@ -31,10 +30,7 @@ pub fn balance_strength_edges_poisson(
 
 /// Fit exact grand-canonical ME fixed-strength-degree zero-inflated constraints.
 ///
-/// Uses L-BFGS optimization of the NLL dual objective for the Zero-Inflated
-/// Poisson grand-canonical ensemble. This approach directly minimizes the
-/// convex dual, providing better numerical stability and scalability than
-/// the previous damped log-domain balancing for heterogeneous networks.
+/// Uses damped Newton-CG on the zero-inflated Poisson dual.
 ///
 /// Pair statistics:
 /// E[t_ij] = v_ij * q_ij * exp(q_ij) / (1 + v_ij*(exp(q_ij)-1))
@@ -52,7 +48,7 @@ pub fn balance_strength_degree_poisson(
 ) -> StrengthDegreeFitResult {
     let n = strength_out.len();
     let mask = PairMask::from_self_loops(n, self_loops);
-    super::me_lbfgs::fit_strength_degree_poisson_lbfgs(
+    Family::Me.fit_degree(
         strength_out,
         strength_in,
         degree_out,
@@ -69,10 +65,7 @@ fn me_sd_occupation(q: f64, v: f64) -> f64 {
     me_sd_pair_statistics_from_values(q, v).0
 }
 
-/// Sparse-mask L-BFGS solver for ME strength-degree.
-///
-/// Uses L-BFGS optimization with `PairMask` to handle frozen pairs.
-/// Memory is O(N) per rayon thread.
+/// Sparse-mask Newton-CG solver for ME strength-degree with frozen pairs.
 #[must_use]
 pub fn balance_sparse_masked_strength_degree_poisson(
     strength_out: &[f64],
@@ -83,7 +76,7 @@ pub fn balance_sparse_masked_strength_degree_poisson(
     tolerance: f64,
     max_iterations: usize,
 ) -> StrengthDegreeFitResult {
-    super::me_lbfgs::fit_strength_degree_poisson_lbfgs(
+    Family::Me.fit_degree(
         strength_out,
         strength_in,
         degree_out,
@@ -120,93 +113,7 @@ fn me_sd_expected_weight(q: f64, v: f64) -> f64 {
     me_sd_pair_statistics_from_values(q, v).1
 }
 
-/// Alternating coordinate fitting for directed binary fixed-degree models.
-///
-/// Solves: k_out_i = sum_j p_ij and k_in_j = sum_i p_ij with
-/// p_ij = x_i * y_j / (1 + x_i * y_j).
-pub fn balance_weighted_factors(
-    excess_out: &[f64],
-    excess_in: &[f64],
-    degree_x: &[f64],
-    degree_y: &[f64],
-    self_loops: bool,
-    tolerance: f64,
-    max_iterations: usize,
-) -> FitResult {
-    let n = excess_out.len();
-    let total: f64 = excess_out.iter().sum();
-    let sqrt_t = total.sqrt().max(1.0);
-    let mut a: Vec<f64> = excess_out
-        .iter()
-        .map(|&s| if s > 0.0 { s / sqrt_t } else { 0.0 })
-        .collect();
-    let mut b: Vec<f64> = excess_in
-        .iter()
-        .map(|&s| if s > 0.0 { s / sqrt_t } else { 0.0 })
-        .collect();
-
-    for iter in 0..max_iterations {
-        let mut b_new = vec![0.0; n];
-        for j in 0..n {
-            if excess_in[j] == 0.0 {
-                continue;
-            }
-            let denom: f64 = (0..n)
-                .filter(|&i| self_loops || i != j)
-                .map(|i| binary_probability(degree_x[i], degree_y[j]) * a[i])
-                .sum();
-            b_new[j] = if denom > 0.0 {
-                excess_in[j] / denom
-            } else {
-                0.0
-            };
-        }
-
-        let mut a_new = vec![0.0; n];
-        for i in 0..n {
-            if excess_out[i] == 0.0 {
-                continue;
-            }
-            let denom: f64 = (0..n)
-                .filter(|&j| self_loops || i != j)
-                .map(|j| binary_probability(degree_x[i], degree_y[j]) * b_new[j])
-                .sum();
-            a_new[i] = if denom > 0.0 {
-                excess_out[i] / denom
-            } else {
-                0.0
-            };
-        }
-
-        let da = max_abs_delta(&a_new, &a);
-        let db = max_abs_delta(&b_new, &b);
-
-        a = a_new;
-        b = b_new;
-
-        if da < tolerance && db < tolerance {
-            return FitResult {
-                x: a,
-                y: b,
-                converged: true,
-                iterations: iter + 1,
-            };
-        }
-    }
-
-    FitResult {
-        x: a,
-        y: b,
-        converged: false,
-        iterations: max_iterations,
-    }
-}
-
-/// IPF balancing for fixed-strength ME with a sparse pair mask.
-///
-/// Equivalent to [`balance_masked_strength_poisson`] but uses O(N+K) memory
-/// instead of O(N²) for the mask, and O(K_i) per-row/column instead of O(N)
-/// for sum corrections.
+/// Adjust free margins with the shared Newton solver.
 #[must_use]
 pub fn balance_sparse_masked_strength_poisson(
     strength_out: &[f64],
@@ -215,64 +122,20 @@ pub fn balance_sparse_masked_strength_poisson(
     tolerance: f64,
     max_iterations: usize,
 ) -> FitResult {
-    let n = strength_out.len();
-    let total: f64 = strength_out.iter().sum();
-    let sqrt_t = total.sqrt().max(1.0);
-    let mut x: Vec<f64> = strength_out
-        .iter()
-        .map(|&s| if s > 0.0 { s / sqrt_t } else { 0.0 })
-        .collect();
-    let mut y: Vec<f64> = strength_in
-        .iter()
-        .map(|&s| if s > 0.0 { s / sqrt_t } else { 0.0 })
-        .collect();
-
-    for iter in 0..max_iterations {
-        let old_x = x.clone();
-        let old_y = y.clone();
-
-        let sum_x: f64 = x.iter().sum();
-        for j in 0..n {
-            if strength_in[j] <= 0.0 {
-                continue;
-            }
-            let denom = mask.free_col_sum(j, &x, sum_x);
-            y[j] = if denom > 0.0 {
-                strength_in[j] / denom
-            } else {
-                0.0
-            };
-        }
-
-        let sum_y: f64 = y.iter().sum();
-        for i in 0..n {
-            if strength_out[i] <= 0.0 {
-                continue;
-            }
-            let denom = mask.free_row_sum(i, &y, sum_y);
-            x[i] = if denom > 0.0 {
-                strength_out[i] / denom
-            } else {
-                0.0
-            };
-        }
-
-        let delta = max_pair_delta(&x, &old_x, &y, &old_y);
-        if delta < tolerance {
-            return FitResult {
-                x,
-                y,
-                converged: true,
-                iterations: iter + 1,
-            };
-        }
-    }
-
-    FitResult {
-        x,
-        y,
-        converged: false,
-        iterations: max_iterations,
+    let r = super::margins::fit(
+        super::joint::Family::Me,
+        strength_out,
+        strength_in,
+        mask,
+        None,
+        tolerance,
+        max_iterations,
+    );
+    super::FitResult {
+        x: r.x,
+        y: r.y,
+        converged: r.converged,
+        iterations: r.iterations,
     }
 }
 
@@ -337,142 +200,6 @@ pub struct CostFitOptions {
     pub max_iterations: usize,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn balance_xy_cost_coordinates(
-    strength_out: &[f64],
-    strength_in: &[f64],
-    coord_x: &[f64],
-    coord_y: &[f64],
-    gamma: f64,
-    self_loops: bool,
-    tolerance: f64,
-    max_iterations: usize,
-    x_init: Option<&[f64]>,
-    y_init: Option<&[f64]>,
-) -> FitResult {
-    let n = strength_out.len();
-    let total: f64 = strength_out.iter().sum();
-    let sqrt_t = total.sqrt().max(1.0);
-    let mut x: Vec<f64> = x_init.map_or_else(
-        || {
-            strength_out
-                .iter()
-                .map(|&s| if s > 0.0 { s / sqrt_t } else { 0.0 })
-                .collect()
-        },
-        <[f64]>::to_vec,
-    );
-    let mut y: Vec<f64> = y_init.map_or_else(
-        || {
-            strength_in
-                .iter()
-                .map(|&s| if s > 0.0 { s / sqrt_t } else { 0.0 })
-                .collect()
-        },
-        <[f64]>::to_vec,
-    );
-
-    // Tiered strategy: cache f_ij = exp(-gamma*d_ij) when memory fits within
-    // ~256 MB (N < ~5700 for f64). Otherwise recompute per pair.
-    let use_cache = n * n * 8 <= 256 * 1024 * 1024;
-    let f_cache: Vec<f64> = if use_cache {
-        let mut cache = vec![0.0_f64; n * n];
-        for i in 0..n {
-            for j in 0..n {
-                cache[i * n + j] = (-gamma * coord_distance(coord_x, coord_y, i, j)).exp();
-            }
-        }
-        if !self_loops {
-            for i in 0..n {
-                cache[i * n + i] = 0.0;
-            }
-        }
-        cache
-    } else {
-        Vec::new()
-    };
-
-    for iter in 0..max_iterations {
-        let old_x = x.clone();
-        let old_y = y.clone();
-        for j in 0..n {
-            if strength_in[j] <= 0.0 {
-                y[j] = 0.0;
-                continue;
-            }
-            let denom: f64 = if use_cache {
-                (0..n).map(|i| x[i] * f_cache[i * n + j]).sum()
-            } else {
-                (0..n)
-                    .filter(|&i| self_loops || i != j)
-                    .map(|i| x[i] * (-gamma * coord_distance(coord_x, coord_y, i, j)).exp())
-                    .sum()
-            };
-            y[j] = if denom > 0.0 {
-                strength_in[j] / denom
-            } else {
-                0.0
-            };
-        }
-        for i in 0..n {
-            if strength_out[i] <= 0.0 {
-                x[i] = 0.0;
-                continue;
-            }
-            let denom: f64 = if use_cache {
-                (0..n).map(|j| y[j] * f_cache[i * n + j]).sum()
-            } else {
-                (0..n)
-                    .filter(|&j| self_loops || i != j)
-                    .map(|j| y[j] * (-gamma * coord_distance(coord_x, coord_y, i, j)).exp())
-                    .sum()
-            };
-            x[i] = if denom > 0.0 {
-                strength_out[i] / denom
-            } else {
-                0.0
-            };
-        }
-        if max_pair_delta(&x, &old_x, &y, &old_y) < tolerance {
-            return FitResult {
-                x,
-                y,
-                converged: true,
-                iterations: iter + 1,
-            };
-        }
-    }
-    FitResult {
-        x,
-        y,
-        converged: false,
-        iterations: max_iterations,
-    }
-}
-
-#[allow(clippy::needless_range_loop)]
-fn expected_cost_coordinates(
-    x: &[f64],
-    y: &[f64],
-    coord_x: &[f64],
-    coord_y: &[f64],
-    gamma: f64,
-    self_loops: bool,
-) -> f64 {
-    let n = x.len();
-    let mut total = 0.0;
-    for i in 0..n {
-        for j in 0..n {
-            if !self_loops && i == j {
-                continue;
-            }
-            let d = coord_distance(coord_x, coord_y, i, j);
-            total += x[i] * y[j] * d * (-gamma * d).exp();
-        }
-    }
-    total
-}
-
 /// Fit strength-cost using on-the-fly Euclidean distances from projected XY coordinates.
 #[must_use]
 pub fn fit_strength_cost_poisson_coordinates(
@@ -483,120 +210,15 @@ pub fn fit_strength_cost_poisson_coordinates(
     target_cost: f64,
     opts: &CostFitOptions,
 ) -> StrengthCostFitResult {
-    let solve_at = |gamma: f64, x_init: Option<&[f64]>, y_init: Option<&[f64]>| {
-        let fit = balance_xy_cost_coordinates(
-            strength_out,
-            strength_in,
-            coord_x,
-            coord_y,
-            gamma,
-            opts.self_loops,
-            opts.tolerance,
-            opts.max_iterations,
-            x_init,
-            y_init,
-        );
-        let delta =
-            expected_cost_coordinates(&fit.x, &fit.y, coord_x, coord_y, gamma, opts.self_loops)
-                - target_cost;
-        (fit, delta)
-    };
-
-    let (fit_zero, delta_zero) = solve_at(0.0, None, None);
-    if delta_zero.abs() <= opts.tolerance {
-        return StrengthCostFitResult {
-            x: fit_zero.x,
-            y: fit_zero.y,
-            gamma: 0.0,
-            converged: fit_zero.converged,
-            iterations: 1,
-        };
-    }
-    let mut low = 0.0_f64;
-    let mut high = 0.0_f64;
-    let low_fit = fit_zero.clone();
-    let mut high_fit = fit_zero.clone();
-    let low_delta = delta_zero;
-    let mut high_delta = delta_zero;
-    let mut step = 1.0_f64;
-    if delta_zero > 0.0 {
-        for _ in 0..64 {
-            high = step;
-            let (fit, delta) = solve_at(high, Some(&high_fit.x), Some(&high_fit.y));
-            high_fit = fit;
-            high_delta = delta;
-            if high_delta <= 0.0 {
-                break;
-            }
-            step *= 2.0;
-        }
-    } else {
-        return StrengthCostFitResult {
-            x: fit_zero.x,
-            y: fit_zero.y,
-            gamma: 0.0,
-            converged: fit_zero.converged && delta_zero.abs() <= opts.tolerance,
-            iterations: 1,
-        };
-    }
-    if !(low_delta >= 0.0 && high_delta <= 0.0) {
-        let (bf, bg) = if low_delta.abs() < high_delta.abs() {
-            (low_fit, low)
-        } else {
-            (high_fit, high)
-        };
-        return StrengthCostFitResult {
-            x: bf.x,
-            y: bf.y,
-            gamma: bg,
-            converged: false,
-            iterations: opts.max_iterations,
-        };
-    }
-    let mut best_fit = if low_delta.abs() < high_delta.abs() {
-        low_fit
-    } else {
-        high_fit
-    };
-    let mut best_gamma = if low_delta.abs() < high_delta.abs() {
-        low
-    } else {
-        high
-    };
-    let mut best_delta = low_delta.abs().min(high_delta.abs());
-    for iter in 0..opts.max_iterations {
-        let mid = 0.5 * (low + high);
-        let (fit, delta) = solve_at(mid, Some(&best_fit.x), Some(&best_fit.y));
-        if delta.abs() < best_delta {
-            best_delta = delta.abs();
-            best_gamma = mid;
-            best_fit = fit.clone();
-        }
-        if delta.abs() <= opts.tolerance {
-            return StrengthCostFitResult {
-                x: fit.x,
-                y: fit.y,
-                gamma: mid,
-                converged: fit.converged,
-                iterations: iter + 1,
-            };
-        }
-        if delta > 0.0 {
-            low = mid;
-        } else {
-            high = mid;
-        }
-        if (high - low) < 1e-15 {
-            break;
-        }
-    }
-    StrengthCostFitResult {
-        x: best_fit.x,
-        y: best_fit.y,
-        gamma: best_gamma,
-        converged: best_fit.converged && best_delta <= opts.tolerance,
-        iterations: opts.max_iterations,
-    }
+    super::margins::fit(
+        super::joint::Family::Me,
+        strength_out,
+        strength_in,
+        &PairMask::from_self_loops(strength_out.len(), opts.self_loops),
+        Some((coord_x, coord_y, target_cost)),
+        opts.tolerance,
+        opts.max_iterations,
+    )
 }
 
 #[cfg(test)]

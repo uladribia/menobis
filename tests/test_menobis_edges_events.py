@@ -27,6 +27,7 @@ def edges_events_case():
     c = derive_synthetic_constraints(net)
     return {
         "network": net,
+        "binomial_layers": c.binomial_layers,
         "total_edges": float(c.total_edges),
         "total_events": int(c.total_events),
         "node_count": len(c.strength_out),
@@ -117,7 +118,7 @@ def test_edges_events_sample_recovers_constraints_stochastically(
 def test_edges_events_filter_runs_on_all_families(edges_events_case, family) -> None:
     """Filtering against the EDGES_EVENTS null returns a valid FilterResult."""
     case = edges_events_case
-    layers = 12 if family is ModelFamily.B else 1
+    layers = case["binomial_layers"] if family is ModelFamily.B else 1
     fit = fit_model(
         family=family,
         constraint=Constraint.EDGES_EVENTS,

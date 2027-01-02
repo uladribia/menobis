@@ -85,7 +85,7 @@ use menobis_core::fitting::{
 use menobis_core::fitting::{
     fit_strength_cost_binomial_coordinates as core_fit_strength_cost_binomial_coordinates,
     fit_strength_cost_poisson_coordinates as core_fit_strength_cost_coordinates,
-    fit_strength_cost_w_lbfgs as core_fit_strength_cost_w_coordinates, CostFitOptions,
+    fit_strength_cost_w_newton as core_fit_strength_cost_w_coordinates, CostFitOptions,
 };
 use menobis_core::generation::{
     sample_b_fixed_et_explicit as core_sample_b_fixed_et_explicit,
@@ -192,6 +192,7 @@ fn build_edges(
     Ok(edges)
 }
 
+mod boundary;
 mod filter;
 mod fitting;
 mod generation;
@@ -203,9 +204,73 @@ macro_rules! add_pyfunction {
     };
 }
 
+/// Run a synchronous benchmark without changing the user-facing fitting API.
+#[pyfunction]
+fn _profile_joint(
+    mode: &str,
+    fit: &Bound<'_, PyAny>,
+) -> PyResult<(PyObject, std::collections::BTreeMap<&'static str, usize>)> {
+    use menobis_core::fitting::joint_profile::{measure, Mode};
+    let mode = match mode {
+        "full-diagonal" => Mode::FullDiagonal,
+        "reduced-diagonal" => Mode::ReducedDiagonal,
+        "reduced-block" => Mode::ReducedBlock,
+        _ => return Err(PyValueError::new_err("unknown PCG mode")),
+    };
+    let (result, stats) = measure(mode, || fit.call0());
+    Ok((
+        result?.unbind(),
+        std::collections::BTreeMap::from([
+            ("joint_variables", stats.variables),
+            ("joint_active", stats.active),
+            ("joint_evaluations", stats.evaluations),
+            ("hessian_products", stats.products),
+            ("newton_steps", stats.steps),
+            ("rejected_trials", stats.rejected),
+            ("pcg_blocks", stats.blocks),
+            ("pcg_fallbacks", stats.fallbacks),
+        ]),
+    ))
+}
+
+/// Preserve every subproblem, including the scalar part of degree-events.
+#[pyfunction]
+fn _trace_fit(py: Python<'_>, fit: &Bound<'_, PyAny>) -> PyResult<(PyObject, Vec<PyObject>)> {
+    use menobis_core::fitting::joint_profile::{capture, Stop};
+    let (result, records) = capture(|| fit.call0());
+    let mut trace = Vec::new();
+    for c in records {
+        let d = pyo3::types::PyDict::new(py);
+        d.set_item("termination", format!("{:?}", c.stop))?;
+        d.set_item("steps", c.steps)?;
+        d.set_item("hessian_products", c.products)?;
+        d.set_item("rejected_trials", c.rejected)?;
+        d.set_item("flat_products", c.flat_products)?;
+        d.set_item("regularization", c.regularization)?;
+        d.set_item(
+            "min_curvature",
+            c.min_curvature.is_finite().then_some(c.min_curvature),
+        )?;
+        d.set_item("min_domain_margin", c.min_domain_margin)?;
+        d.set_item(
+            "objective",
+            (c.stop != Stop::InvalidStart).then_some(c.objective),
+        )?;
+        d.set_item(
+            "residual",
+            (c.stop != Stop::InvalidStart).then_some(c.error),
+        )?;
+        d.set_item("decrement_squared", c.decrement)?;
+        trace.push(d.into_any().unbind());
+    }
+    Ok((result?.unbind(), trace))
+}
+
 #[pymodule]
 fn _menobis(module: &Bound<'_, PyModule>) -> PyResult<()> {
     add_pyfunction!(module, rust_core_version)?;
+    add_pyfunction!(module, _profile_joint)?;
+    add_pyfunction!(module, _trace_fit)?;
     add_pyfunction!(module, stats::directed_strengths)?;
     add_pyfunction!(module, stats::directed_degrees)?;
     add_pyfunction!(module, stats::compute_all_node_stats)?;
@@ -213,8 +278,12 @@ fn _menobis(module: &Bound<'_, PyModule>) -> PyResult<()> {
     add_pyfunction!(module, fitting::fit_strength_cost_poisson_coordinates)?;
     add_pyfunction!(module, fitting::fit_strength_cost_binomial_coordinates)?;
     add_pyfunction!(module, fitting::fit_strength_cost_w_coordinates)?;
+    add_pyfunction!(module, boundary::fit_compact)?;
+    add_pyfunction!(module, boundary::sample_boundary)?;
+    add_pyfunction!(module, boundary::filter_boundary)?;
     add_pyfunction!(module, fitting::fit_degree_bernoulli)?;
     add_pyfunction!(module, fitting::fit_edges_events)?;
+    add_pyfunction!(module, fitting::positive_rate)?;
     add_pyfunction!(module, fitting::fit_strength_edges_poisson)?;
     add_pyfunction!(module, fitting::fit_strength_degree_poisson)?;
     add_pyfunction!(module, fitting::fit_strength_edges_binomial)?;

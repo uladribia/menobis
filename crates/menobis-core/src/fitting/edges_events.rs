@@ -35,9 +35,9 @@ pub struct EdgesEventsFitResult {
     pub occupation: f64,
     /// Conditional mean `E[t_ij | t_ij > 0] = T/E`.
     pub positive_mean: f64,
-    /// Always true: the two scalar equations solve by bisection.
+    /// Whether the represented positive mean meets the numerical tolerance.
     pub converged: bool,
-    /// Bisection iterations for the conditional-mean solve.
+    /// Newton iterations for the conditional-mean solve.
     pub iterations: usize,
 }
 
@@ -46,6 +46,7 @@ pub struct EdgesEventsFitResult {
 pub enum EdgesEventsFitError {
     /// `E == 0`: no occupied pairs.
     ZeroEdges,
+    NumericalFailure,
     /// `T < E`: every occupied pair needs at least one event.
     EventsBelowEdges,
     /// `E > n_pairs`: more occupied pairs than candidate pairs.
@@ -57,6 +58,7 @@ pub enum EdgesEventsFitError {
 impl std::fmt::Display for EdgesEventsFitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::NumericalFailure => write!(f, "conditional moments are not representable"),
             Self::ZeroEdges => write!(f, "total edges must be positive"),
             Self::EventsBelowEdges => {
                 write!(f, "total events must be at least total edges")
@@ -91,56 +93,90 @@ fn partition_factor(family: OccupationFamily, q: f64) -> f64 {
 }
 
 /// Conditional mean `q G'_F(q) / G_F(q)` for the given family.
-fn conditional_mean(family: OccupationFamily, q: f64, _layers: u32) -> f64 {
+fn conditional_mean(family: OccupationFamily, q: f64) -> f64 {
+    if q == 0. {
+        return 1.;
+    }
     match family {
-        OccupationFamily::Poisson => {
-            if q <= 0.0 {
-                1.0
-            } else {
-                q / (1.0 - (-q).exp())
-            }
-        }
+        OccupationFamily::Poisson => q / -(-q).exp_m1(),
+        OccupationFamily::Binomial(m) if q.is_infinite() => f64::from(m),
         OccupationFamily::Binomial(m) => {
-            if q <= 0.0 {
-                1.0
-            } else {
-                let base = 1.0 + q;
-                let mf = f64::from(m);
-                mf * q * base.powi(m as i32 - 1) / (base.powi(m as i32) - 1.0)
-            }
+            let m = f64::from(m);
+            m * (q / (1. + q)) / -(-m * q.ln_1p()).exp_m1()
         }
-        OccupationFamily::Geometric => {
-            let qq = q.clamp(0.0, 1.0 - 1e-15);
-            1.0 / (1.0 - qq)
-        }
+        OccupationFamily::Geometric => 1. / (1. - q),
         OccupationFamily::NegativeBinomial(m) => {
-            if q <= 0.0 {
-                1.0
-            } else {
-                let qq = q.clamp(0.0, 1.0 - 1e-15);
-                let mf = f64::from(m);
-                mf * qq * (1.0 - qq).powi(-(m as i32) - 1) / ((1.0 - qq).powi(-(m as i32)) - 1.0)
-            }
+            let m = f64::from(m);
+            m * q / (1. - q) / -(m * (-q).ln_1p()).exp_m1()
         }
     }
 }
 
-/// Solve `conditional_mean(q) = target` by bisection over `q`.
-///
-/// Poisson/Binomial have unbounded support; the bracket is expanded
-/// exponentially until the conditional mean exceeds the target. W families
-/// are bounded to `q in (0, 1)`.
+use super::joint::{
+    newton::{self, Dual},
+    pcg::Coordinates,
+    State,
+};
+
+struct Positive(OccupationFamily, f64);
+impl Dual for Positive {
+    fn evaluate(&self, t: &[f64], iterations: usize) -> Option<State> {
+        let q = t[0].exp();
+        if !q.is_finite() || q <= 0. {
+            return None;
+        }
+        // E[T²]/E[T] is invariant under conditioning on positive counts.
+        let (log_a, ratio) = match self.0 {
+            OccupationFamily::Poisson => (q, 1. + q),
+            OccupationFamily::Binomial(m) => (
+                f64::from(m) * q.ln_1p(),
+                1. + (f64::from(m) - 1.) * (q / (1. + q)),
+            ),
+            OccupationFamily::NegativeBinomial(m) => (
+                -f64::from(m) * (-q).ln_1p(),
+                1. + (f64::from(m) + 1.) * q / (1. - q),
+            ),
+            OccupationFamily::Geometric => return None,
+        };
+        let objective = log_a + (-(-log_a).exp_m1()).ln() - t[0] * self.1;
+        let mean = conditional_mean(self.0, q);
+        let var = mean * (ratio - mean);
+        if !objective.is_finite() || !var.is_finite() || var < -32. * f64::EPSILON * mean * mean {
+            return None;
+        }
+        let g = mean - self.1;
+        Some(State {
+            domain_margin: matches!(self.0, OccupationFamily::NegativeBinomial(_))
+                .then_some(1. - q),
+            grad: vec![g],
+            diag: vec![var.max(0.)],
+            objective,
+            iterations,
+            params: vec![q],
+            error: g.abs() / self.1,
+            ..State::default()
+        })
+    }
+    fn product(&self, s: &State, p: &[f64], out: &mut [f64]) {
+        out[0] += s.diag[0] * p[0];
+    }
+    fn step_limit(&self, t: &[f64], p: &[f64]) -> f64 {
+        if matches!(self.0, OccupationFamily::NegativeBinomial(_)) && p[0] > 0. {
+            -t[0] / p[0]
+        } else {
+            f64::INFINITY
+        }
+    }
+}
+
+/// Solve in the interior only. Zero and infinite odds encode exact point masses.
 fn solve_q(
     family: OccupationFamily,
     target: f64,
     layers: u32,
     max_iterations: usize,
 ) -> Result<(f64, usize), EdgesEventsFitError> {
-    let valid: bool = match family {
-        OccupationFamily::Poisson | OccupationFamily::Binomial(_) => true,
-        OccupationFamily::Geometric | OccupationFamily::NegativeBinomial(_) => target > 1.0,
-    };
-    if !valid {
+    if !target.is_finite() || target < 1. || layers == 0 {
         return Err(EdgesEventsFitError::MeanOutOfSupport);
     }
     if let OccupationFamily::Binomial(m) = family {
@@ -151,30 +187,46 @@ fn solve_q(
     if target == 1.0 {
         return Ok((0.0, 0));
     }
-    let (mut lo, mut hi) = match family {
-        OccupationFamily::Poisson | OccupationFamily::Binomial(_) => {
-            let mut hi = 1.0;
-            let mut guard = 0;
-            while conditional_mean(family, hi, layers) < target && guard < 64 {
-                hi *= 2.0;
-                guard += 1;
-            }
-            (0.0, hi)
-        }
-        OccupationFamily::Geometric | OccupationFamily::NegativeBinomial(_) => (0.0, 1.0 - 1e-15),
-    };
-    for iter in 0..max_iterations {
-        let mid = 0.5 * (lo + hi);
-        if conditional_mean(family, mid, layers) < target {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-        if hi - lo < 1e-14 * hi.max(1.0) {
-            return Ok((0.5 * (lo + hi), iter + 1));
-        }
+    if matches!(family, OccupationFamily::Binomial(m) if target == f64::from(m)) {
+        return Ok((f64::INFINITY, 0));
     }
-    Ok((0.5 * (lo + hi), max_iterations))
+    let excess = target - 1.;
+    let start = match family {
+        OccupationFamily::Poisson => excess,
+        OccupationFamily::Binomial(m) => excess / (f64::from(m) - target),
+        OccupationFamily::Geometric | OccupationFamily::NegativeBinomial(1) => {
+            return Ok((excess / target, 0))
+        }
+        OccupationFamily::NegativeBinomial(m) => excess / (excess + f64::from(m)),
+    };
+    let state = newton::solve(
+        &Positive(family, target),
+        vec![start.ln()],
+        Coordinates::all(1),
+        1e-14,
+        0,
+        max_iterations,
+    )
+    .ok_or(EdgesEventsFitError::NumericalFailure)?;
+    Ok((state.params[0], state.iterations))
+}
+
+/// Common conditional mean fit for degree and edge constraints.
+pub fn positive_rate(
+    family: OccupationFamily,
+    target: f64,
+    budget: usize,
+) -> Result<(f64, bool, usize), EdgesEventsFitError> {
+    let layers = match family {
+        OccupationFamily::Binomial(m) | OccupationFamily::NegativeBinomial(m) => m,
+        _ => 1,
+    };
+    let (q, it) = solve_q(family, target, layers, budget)?;
+    Ok((
+        q,
+        (conditional_mean(family, q) - target).abs() <= 1e-10 * target,
+        it,
+    ))
 }
 
 /// Fit the grand-canonical EDGES_EVENTS model.
@@ -184,7 +236,7 @@ fn solve_q(
 /// - `total_edges`: expected binary edge count `E`.
 /// - `total_events`: expected event count `T`.
 /// - `n_pairs`: number of candidate ordered pairs (N² or N(N-1) by self-loops).
-/// - `max_iterations`: bisection iteration cap.
+/// - `max_iterations`: Newton iteration cap.
 pub fn fit_edges_events(
     family: OccupationFamily,
     total_edges: f64,
@@ -194,7 +246,7 @@ pub fn fit_edges_events(
 ) -> Result<EdgesEventsFitResult, EdgesEventsFitError> {
     let e = total_edges;
     let t = total_events as f64;
-    if e <= 0.0 {
+    if !e.is_finite() || e <= 0.0 {
         return Err(EdgesEventsFitError::ZeroEdges);
     }
     if t < e {
@@ -203,12 +255,8 @@ pub fn fit_edges_events(
     if e > n_pairs as f64 {
         return Err(EdgesEventsFitError::EdgesAbovePairs);
     }
-    let layers = match family {
-        OccupationFamily::Binomial(m) | OccupationFamily::NegativeBinomial(m) => m,
-        _ => 1,
-    };
     let positive_mean = t / e;
-    let (q, iterations) = solve_q(family, positive_mean, layers, max_iterations)?;
+    let (q, converged, iterations) = positive_rate(family, positive_mean, max_iterations)?;
     let occupation = e / n_pairs as f64;
     let g = partition_factor(family, q);
     let lam = if g > 0.0 && occupation < 1.0 {
@@ -221,7 +269,7 @@ pub fn fit_edges_events(
         lam,
         occupation,
         positive_mean,
-        converged: true,
+        converged,
         iterations,
     })
 }

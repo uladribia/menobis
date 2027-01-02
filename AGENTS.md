@@ -133,14 +133,16 @@ Partial and full fitters, samplers and filters should share signature (only the 
 
 ### Mandatory separation and reuse rules
 
-1. **Every family must have its own solver and detailed sampler implementation.** Never implement B
+1. **Every family must have its own moment kernel and sampler.** Never implement B
    or W by calling the ME solver and relabeling the output. Each family has a
    different `E[t_ij]` and sampling graph formula; the code must reflect that.
 2. **Unified entry point in python**: A single function should route the choice ensemble (grand canonical, canonical, microcanonical), plus type ME/W/B, plus constraint (by hard-soft choice) to the different public API python endpoints that defer to rust for each case. Failing with custom errors if the choice is not supported. 
 3. **Shared infrastructure must be factored into reusable Rust abstractions.**
-   Cost providers, IPF balancing loops, gamma search, mask handling, excess
-   computation, speciffic formula details, and rate-table assembly are shared across families and must live
-   in common factory functions or traits.
+   Grand-canonical fits use exact reductions and the shared Rust Newton engine.
+   Keep the model-specific log partition, gradient, Hessian product and domain
+   bound consistent. Check curvature before regularization. Certify the
+   original target moments independently and keep the ME strength product
+   linear in nodes plus exclusions. See docs/decisions/joint-grandcanonical.md.
 3. **Constraint variants (strength, strength-cost, strength-edges,
    strength-degree) add Lagrange multipliers to the same family-specific
    kernel.** Implement them as compositions: family kernel + constraint layer.

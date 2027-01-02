@@ -139,6 +139,8 @@ def _validate_degree_events_constraints(
         raise ValueError(msg)
     e = float(degree_out.sum())
     t = float(total_events)
+    if e == 0 and t != 0:
+        raise ValueError("infeasible: zero degree requires zero events")
     if t < e:
         msg = "total_events must be >= sum(degree_out)"
         raise ValueError(msg)
@@ -149,67 +151,6 @@ def _validate_degree_events_constraints(
             " constraints (above capacity)"
         )
         raise ValueError(msg)
-
-
-def _solve_zero_truncated_poisson_rate(positive_mean: float) -> float:
-    """Solve q/(1-exp(-q)) = positive_mean for ME degree-events.
-
-    This is the thesis positive-support Poisson conditional mean equation used
-    by zero-inflated degree-events models.
-    """
-    if positive_mean < 1.0:
-        msg = "positive mean must be at least one"
-        raise ValueError(msg)
-    if positive_mean == 1.0:
-        return 0.0
-    lo = 0.0
-    hi = max(1.0, positive_mean)
-    while hi / (-np.expm1(-hi)) < positive_mean:
-        hi *= 2.0
-    for _ in range(100):
-        mid = 0.5 * (lo + hi)
-        value = mid / (-np.expm1(-mid))
-        if value < positive_mean:
-            lo = mid
-        else:
-            hi = mid
-    return 0.5 * (lo + hi)
-
-
-def _positive_binomial_mean(q: float, layers: int) -> float:
-    """Return M q(1+q)^(M-1)/((1+q)^M-1)."""
-    if q == 0.0:
-        return 1.0
-    base = 1.0 + q
-    return layers * q * base ** (layers - 1) / (base**layers - 1.0)
-
-
-def _solve_positive_binomial_rate(positive_mean: float, layers: int) -> float:
-    """Solve the B degree-events positive-support binomial equation."""
-    if layers < 1:
-        msg = "binomial layers must be positive"
-        raise ValueError(msg)
-    if positive_mean < 1.0:
-        msg = "positive mean must be at least one"
-        raise ValueError(msg)
-    if positive_mean > float(layers):
-        msg = "positive mean cannot exceed binomial layers"
-        raise ValueError(msg)
-    if positive_mean == 1.0:
-        return 0.0
-    if positive_mean == float(layers):
-        return np.inf
-    lo = 0.0
-    hi = 1.0
-    while _positive_binomial_mean(hi, layers) < positive_mean:
-        hi *= 2.0
-    for _ in range(100):
-        mid = 0.5 * (lo + hi)
-        if _positive_binomial_mean(mid, layers) < positive_mean:
-            lo = mid
-        else:
-            hi = mid
-    return 0.5 * (lo + hi)
 
 
 def _validate_strength_degree_constraints(
@@ -1222,14 +1163,6 @@ def _fit_degree_bernoulli(
     if np.any(k_out > max_degree) or np.any(k_in > max_degree):
         msg = "fixed-degree fitting received infeasible degree constraints"
         raise ValueError(msg)
-    if np.any(k_out == max_degree) or np.any(k_in == max_degree):
-        msg = (
-            "fixed-degree fitting received boundary degree constraints; "
-            "degrees equal to the candidate-pair capacity require divergent "
-            "multipliers"
-        )
-        raise ValueError(msg)
-
     if k_out.sum() == 0:
         return DegreeFit(
             node=np.arange(n, dtype=np.uint64),
@@ -1243,10 +1176,11 @@ def _fit_degree_bernoulli(
         )
 
     t0 = time.perf_counter()
-    x_list, y_list, converged, iters = _menobis.fit_degree_bernoulli(
+    x_list, y_list, converged, iters, boundary = _menobis.fit_degree_bernoulli(
         k_out.tolist(), k_in.tolist(), self_loops, tolerance, max_iterations
     )
     result = DegreeFit(
+        boundary=tuple(boundary),
         node=np.arange(n, dtype=np.uint64),
         x=np.asarray(x_list, dtype=np.float64),
         y=np.asarray(y_list, dtype=np.float64),
@@ -1298,7 +1232,7 @@ def _fit_strength_binomial(
     _validate_binomial_feasibility(s_out, s_in, layers, self_loops=self_loops)
     n = len(s_out)
     t0 = time.perf_counter()
-    x_list, y_list, converged, iters = _menobis.fit_strength_binomial(
+    x_list, y_list, converged, iters, boundary = _menobis.fit_strength_binomial(
         s_out.tolist(), s_in.tolist(), layers, self_loops, tolerance, max_iterations
     )
     _log_fit_result(
@@ -1309,6 +1243,7 @@ def _fit_strength_binomial(
         verbose,
     )
     return StrengthFit(
+        boundary=tuple(boundary),
         node=np.arange(n, dtype=np.uint64),
         x=np.array(x_list),
         y=np.array(y_list),
@@ -1459,15 +1394,18 @@ def _fit_degree_events_poisson(
     e = float(k_out.sum())
     t = float(total_events)
     t0 = time.perf_counter()
-    x_list, y_list, converged, iters = _menobis.fit_degree_bernoulli(
+    x_list, y_list, converged, iters, boundary = _menobis.fit_degree_bernoulli(
         k_out.tolist(), k_in.tolist(), self_loops, tolerance, max_iterations
     )
     positive_mean = t / e if e > 0 else 1.0
-    q = _solve_zero_truncated_poisson_rate(positive_mean)
+    q, ok, steps = _menobis.positive_rate("poisson", positive_mean, 1, max_iterations)
+    converged = converged and ok
+    iters = max(iters, steps)
     _log_fit_result(
         "fit_degree_events_poisson", converged, iters, time.perf_counter() - t0, verbose
     )
     return DegreeEventsFit(
+        boundary=tuple(boundary),
         node=np.arange(n, dtype=np.uint64),
         x=np.asarray(x_list, dtype=np.float64),
         y=np.asarray(y_list, dtype=np.float64),
@@ -1507,11 +1445,17 @@ def _fit_degree_events_binomial(
     e = float(k_out.sum())
     t = float(total_events)
     t0 = time.perf_counter()
-    x_list, y_list, converged, iters = _menobis.fit_degree_bernoulli(
+    x_list, y_list, converged, iters, boundary = _menobis.fit_degree_bernoulli(
         k_out.tolist(), k_in.tolist(), self_loops, tolerance, max_iterations
     )
     positive_mean = t / e if e > 0 else 1.0
-    q = _solve_positive_binomial_rate(positive_mean, layers)
+    if positive_mean > layers:
+        raise ValueError("positive mean cannot exceed binomial layers")
+    q, ok, steps = _menobis.positive_rate(
+        "binomial", positive_mean, layers, max_iterations
+    )
+    converged = converged and ok
+    iters = max(iters, steps)
     _log_fit_result(
         "fit_degree_events_binomial",
         converged,
@@ -1520,6 +1464,7 @@ def _fit_degree_events_binomial(
         verbose,
     )
     return DegreeEventsFit(
+        boundary=tuple(boundary),
         node=np.arange(n, dtype=np.uint64),
         x=np.asarray(x_list, dtype=np.float64),
         y=np.asarray(y_list, dtype=np.float64),
@@ -1552,15 +1497,15 @@ def _fit_degree_events_geometric(
 
     Decomposes into:
     1. Solve q from positive geometric mean = T/E (analytic: q = 1 - E/T).
-    2. Fit occupation via standard Bernoulli degree IPF (in Rust).
+    2. Fit occupation via standard Bernoulli degree Newton-CG (in Rust).
 
     Args:
         degree_out: Outgoing degree per node.
         degree_in: Incoming degree per node.
         total_events: Total events T.
         self_loops: Whether self-loops are allowed.
-        tolerance: Convergence tolerance for IPF.
-        max_iterations: Maximum IPF iterations.
+        tolerance: Convergence tolerance for Newton-CG.
+        max_iterations: Maximum Newton-CG iterations.
         verbose: Logging level.
 
     Returns:
@@ -1573,7 +1518,7 @@ def _fit_degree_events_geometric(
     )
     n = len(k_out)
     t0 = time.perf_counter()
-    x_list, y_list, q, positive_mean, converged, iters = (
+    x_list, y_list, q, positive_mean, converged, iters, boundary = (
         _menobis.fit_degree_events_geometric(
             k_out.tolist(),
             k_in.tolist(),
@@ -1591,6 +1536,7 @@ def _fit_degree_events_geometric(
         verbose,
     )
     return DegreeEventsFit(
+        boundary=tuple(boundary),
         node=np.arange(n, dtype=np.uint64),
         x=np.array(x_list),
         y=np.array(y_list),
@@ -1623,8 +1569,8 @@ def _fit_degree_events_negative_binomial(
     """Fit the W degree-events negative binomial(M) model.
 
     Decomposes into:
-    1. Solve q from positive negative binomial(M) mean = T/E via bisection (in Rust).
-    2. Fit occupation via standard Bernoulli degree IPF (in Rust).
+    1. Solve q from positive negative binomial(M) mean = T/E via Newton (in Rust).
+    2. Fit occupation via standard Bernoulli degree Newton-CG (in Rust).
 
     Args:
         degree_out: Outgoing degree per node.
@@ -1632,8 +1578,8 @@ def _fit_degree_events_negative_binomial(
         total_events: Total events T.
         layers: Number of negative binomial layers M.
         self_loops: Whether self-loops are allowed.
-        tolerance: Convergence tolerance for IPF.
-        max_iterations: Maximum IPF iterations.
+        tolerance: Convergence tolerance for Newton-CG.
+        max_iterations: Maximum Newton-CG iterations.
         verbose: Logging level.
 
     Returns:
@@ -1649,7 +1595,7 @@ def _fit_degree_events_negative_binomial(
     )
     n = len(k_out)
     t0 = time.perf_counter()
-    x_list, y_list, q, positive_mean, converged, iters = (
+    x_list, y_list, q, positive_mean, converged, iters, boundary = (
         _menobis.fit_degree_events_negative_binomial(
             k_out.tolist(),
             k_in.tolist(),
@@ -1668,6 +1614,7 @@ def _fit_degree_events_negative_binomial(
         verbose,
     )
     return DegreeEventsFit(
+        boundary=tuple(boundary),
         node=np.arange(n, dtype=np.uint64),
         x=np.array(x_list),
         y=np.array(y_list),
@@ -1710,7 +1657,7 @@ def _fit_edges_events(
         node_count: Number of nodes N.
         layers: Layer count M for B/W families.
         self_loops: Whether self-loop pairs are candidate pairs.
-        max_iterations: Bisection iteration cap.
+        max_iterations: Newton iteration cap.
 
     Returns:
         EdgesEventsFit with q, lam, occupation, positive_mean.
