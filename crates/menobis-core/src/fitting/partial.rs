@@ -4,6 +4,7 @@
 //! a sparse intensity table. All mask building, excess computation, balancing, IPF,
 //! and result assembly happens in Rust.
 
+use super::joint::Family;
 use super::support::max_pair_delta;
 use super::{
     balance_sparse_masked_degree_bernoulli, balance_sparse_masked_strength_degree_poisson,
@@ -412,7 +413,7 @@ pub fn fit_partial_strength_edges(
     }
 
     balance_excess(&mut excess_out, &mut excess_in);
-    let fit = super::me_lbfgs::fit_strength_edges_poisson_lbfgs(
+    let fit = Family::Me.fit_edges(
         &excess_out,
         &excess_in,
         excess_edges,
@@ -973,7 +974,7 @@ pub fn fit_partial_strength_binomial(
     )
 }
 
-/// Full partial B(M) strength-edges fit: excess → L-BFGS → intensity table.
+/// Full partial B(M) strength-edges fit: excess → Newton-CG → intensity table.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn fit_partial_strength_edges_binomial(
@@ -1025,11 +1026,10 @@ pub fn fit_partial_strength_edges_binomial(
     }
 
     balance_excess(&mut excess_out, &mut excess_in);
-    let fit = super::b_lbfgs::fit_strength_edges_binomial_lbfgs(
+    let fit = Family::B(layers).fit_edges(
         &excess_out,
         &excess_in,
         excess_edges,
-        layers,
         &mask,
         tolerance,
         max_iterations,
@@ -1059,7 +1059,7 @@ pub fn fit_partial_strength_edges_binomial(
     )
 }
 
-/// Full partial B(M) strength-degree fit: excess → L-BFGS → intensity table.
+/// Full partial B(M) strength-degree fit: excess → Newton-CG → intensity table.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn fit_partial_strength_degree_binomial(
@@ -1133,12 +1133,11 @@ pub fn fit_partial_strength_degree_binomial(
     balance_excess(&mut excess_s_out, &mut excess_s_in);
     balance_excess(&mut excess_k_out, &mut excess_k_in);
 
-    let fit = super::b_lbfgs::fit_strength_degree_binomial_lbfgs(
+    let fit = Family::B(layers).fit_degree(
         &excess_s_out,
         &excess_s_in,
         &excess_k_out,
         &excess_k_in,
-        layers,
         &mask,
         tolerance,
         max_iterations,

@@ -1,5 +1,6 @@
 //! Binary and binomial fitting routines.
 
+use super::joint::Family;
 use super::{StrengthDegreeFitResult, StrengthEdgesFitResult};
 use crate::constraints::mask::PairMask;
 use std::collections::VecDeque;
@@ -266,7 +267,7 @@ pub fn balance_sparse_masked_strength_binomial(
     fit
 }
 
-/// Fit B (Binomial) strength-edges using L-BFGS optimization.
+/// Fit B (Binomial) strength-edges using damped Newton-CG.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn fit_strength_edges_binomial(
@@ -280,11 +281,10 @@ pub fn fit_strength_edges_binomial(
 ) -> StrengthEdgesFitResult {
     let n = strength_out.len();
     let mask = PairMask::from_self_loops(n, self_loops);
-    super::b_lbfgs::fit_strength_edges_binomial_lbfgs(
+    Family::B(layers).fit_edges(
         strength_out,
         strength_in,
         target_edges,
-        layers,
         &mask,
         tolerance,
         max_iterations,
@@ -305,12 +305,11 @@ pub fn fit_strength_degree_binomial(
 ) -> StrengthDegreeFitResult {
     let n = strength_out.len();
     let mask = PairMask::from_self_loops(n, self_loops);
-    super::b_lbfgs::fit_strength_degree_binomial_lbfgs(
+    Family::B(layers).fit_degree(
         strength_out,
         strength_in,
         degree_out,
         degree_in,
-        layers,
         &mask,
         tolerance,
         max_iterations,

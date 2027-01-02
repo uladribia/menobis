@@ -1,16 +1,15 @@
 # Joint grand-canonical fitting
 
-**TL;DR** Fit W strength and support together with damped Newton-CG.
-For ME and B, start with L-BFGS and use the remaining budget for the
-same Newton refinement. Check each original moment separately.
+**TL;DR** Fit strength and support together with damped Newton-CG for
+ME, B and W. Check each original moment separately. For W strength
+with fixed pairs, use safeguarded updates on the free margins.
 
 ## Motivation
 
 Alternating W updates struggled with strongly coupled weight and support
 constraints. ME and B used the largest target as a global tolerance scale.
-This allowed large relative errors at smaller nodes. Degree regularization
-now affects initialization only. Finite multipliers alone cannot establish
-convergence in saturated fits.
+This allowed large relative errors at smaller nodes. Finite multipliers
+alone cannot establish convergence in saturated fits.
 
 ## Method
 
@@ -47,23 +46,52 @@ Solve the 2 by 2 systems by elimination. Keep diagonal scaling when the
 Schur complement is nonfinite or at most \(10^{-10}\) times the occupancy
 diagonal. The global edge count in strength-edges retains scalar scaling.
 
-### Warm start
+### Direct Newton steps for ME and B
 
-For ME and B, reserve up to 30 steps or half the iteration budget,
-whichever is smaller. On networks up to 128 nodes, switch after at most
-32 L-BFGS steps. This crossover is a heuristic. In a release build with
-two Rayon threads, the earlier switch reduced median fitting times on
-the 10–25 node PA grid from about 19 to 3 ms for ME and 16 to 4 ms
-for B compared with reserving only the last 30 steps. Timings are
-indicative and depend on hardware and thread scheduling.
+For both full and masked fits, initialize the support odds from
+\(d=E/N_{\mathrm{free}}\), where \(E=\sum_i k_i^{\mathrm{out}}\) if
+degrees are supplied. Work with the remaining targets after removing
+fixed pairs. Set \(q=1\) for ME or \(1/M\) for B and split the log odds
+\(\log(d/(1-d))\) equally between endpoints for degree constraints.
+The edge constraint uses one global multiplier. This matches the compact
+solver's starting point. Exact boundary reductions remain in effect.
+
+With a 10,000-iteration budget the previous default could spend 9,970
+steps on L-BFGS before Newton. The explicitly named Rust L-BFGS functions
+remain available. The default routes now give Newton the whole budget.
+
+### Masked W strength
+
+With fixed pairs removed, update one axis at a time using
+\(\mu_{ij}=Muv/(1-uv)\) and \(\partial_u\mu_{ij}=Mv/(1-uv)^2\).
+Limit increases to half the distance to the nearest free pole, excluding
+frozen cells and forbidden loops. Use one scratch vector to zero the
+excluded factors for a row or column. Test both strength residuals on the
+same multipliers after each sweep, including the final allowed sweep.
+A small change in the multipliers can still cause a large error in a hub
+near \(uv=1\). Each residual must satisfy
+\(|r_i|\leq \mathrm{tol}\max(1,s_i^{\mathrm{free}})\).
 
 ## Evidence and limits
 
-Run `pytest --run-heavy tests/test_solver_certificates.py tests/test_fitting_saturation.py`.
+Run `pytest --run-heavy tests/test_joint_pcg.py tests/test_solver_certificates.py tests/test_fitting_saturation.py`.
 The PA grid covers 128 joint fits with 10, 25, 50 and 100 nodes.
 Each fit must converge within 500 outer iterations and recover every
 original target within 1e-7 times the larger of one and the target.
 Tests reconstruct the moments independently of the Rust optimizer.
+
+At N=1000, the phase 5 rerun used the same 18 PA geographic networks as
+the baseline at `be9d3c3`. Seeds 10000, 11 and 23 each cover three regimes
+with and without self-loops. Success requires convergence and independent
+moment verification at 1e-7 within 30 seconds of single-core fit CPU time.
+
+| Cases | Baseline | Direct Newton and masked W updates |
+| --- | ---: | ---: |
+| Full ME/B, strength and edges or degree | 34/72 | 72/72 |
+| W strength, M=1 or 4, 5% or 20% of observed pairs fixed | 52/72 | 72/72 |
+
+The 22 joint boundary cases already took the compact route. Timings
+depend on the machine. The rerun excludes strength-cost fits.
 
 On the 10–25 node subset, 4 of 64 fits at commit `34c9110` met both
 criteria. The revised solvers met them on all 64 and on all 64 larger

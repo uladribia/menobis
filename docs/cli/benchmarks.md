@@ -68,7 +68,7 @@ coordinates before and after reduction. `joint_evaluations` includes the
 initial state and line search trials. `newton_steps`, `rejected_trials`
 and `hessian_products` count actual work. `pcg_blocks` and `pcg_fallbacks`
 are cumulative across Newton directions. Zero counters can mean a fit
-finished during L-BFGS or via an exact boundary reduction. Fit time covers
+finished via an exact boundary reduction. Fit time covers
 the whole solver. The verification stage is timed separately.
 
 ### `compare` — Compare fit precision across families

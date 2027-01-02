@@ -74,3 +74,114 @@ def test_residual_coordinates_and_counters(family, layers) -> None:
         assert fit.hessian_products is not None
         assert fit.hessian_products >= fit.newton_steps > 0
         assert bool(fit.pcg_blocks) == (mode == "reduced-block")
+
+
+def _check_draws(family, constraint, fit, net, c) -> None:
+    """Check exact frozen counts and allow 5% sampling noise on mean totals."""
+    from benchmarks.cli import _sample_case
+
+    totals = []
+    for seed in range(256):
+        sample = _sample_case(family, constraint, fit, net, c, seed)
+        assert not np.any(sample.source == sample.target)
+        if getattr(fit, "fixed", ()):
+            draws = dict(
+                zip(
+                    zip(sample.source, sample.target, strict=True),
+                    sample.occ_num,
+                    strict=True,
+                )
+            )
+            assert all(draws.get((i, j), 0) == t for i, j, t in fit.fixed)
+        totals.append(sample.total_events)
+    assert np.mean(totals) == pytest.approx(c.total_events, rel=0.05)
+
+
+@pytest.mark.parametrize("family", ["me", "b"])
+@pytest.mark.parametrize("constraint", ["strength-edges", "strength-degree"])
+def test_direct_newton_matches_free_mask(family: str, constraint: str) -> None:
+    """An interior PA fit should use the same Newton steps with an empty mask."""
+    from benchmarks.cli import _compute_precision, _fit_case
+    from menobis import _menobis
+    from menobis.models import Constraint, ModelFamily, PartialFitResult, fit_model
+
+    net = generate_pa_geographic_network(
+        10, average_degree=6.0, events_per_edge=8.0, seed=12, self_loops=False
+    )
+    c = derive_synthetic_constraints(net)
+    layers = c.binomial_layers if family == "b" else 1
+    fit, stats = _menobis._profile_joint(
+        "reduced-block",
+        lambda: _fit_case(
+            family, constraint, net, c, self_loops=False, tolerance=1e-7, layers=layers
+        ),
+    )
+    assert fit.converged and fit.iterations == stats["newton_steps"] > 0
+    assert _compute_precision(fit, constraint, c, net, self_loops=False)["certified"]
+    degree = constraint == "strength-degree"
+    empty = fit_model(
+        family=ModelFamily.ME if family == "me" else ModelFamily.B,
+        constraint=Constraint.STRENGTH_DEGREE if degree else Constraint.STRENGTH_EDGES,
+        strength_out=c.strength_out,
+        strength_in=c.strength_in,
+        degree_out=c.degree_out if degree else None,
+        degree_in=c.degree_in if degree else None,
+        target_edges=None if degree else c.total_edges,
+        layers=layers,
+        self_loops=False,
+        tolerance=1e-7,
+        known_source=np.empty(0, dtype=np.uint64),
+        known_target=np.empty(0, dtype=np.uint64),
+        known_occnum=np.empty(0),
+    )
+    assert isinstance(empty, PartialFitResult)
+    assert empty.converged and empty.iterations == fit.iterations
+    assert _compute_precision(empty, constraint, c, net, self_loops=False)["certified"]
+    _check_draws(family, constraint, fit, net, c)
+
+
+@pytest.mark.parametrize("layers", [1, 4])
+def test_masked_w_strength_moments(layers: int) -> None:
+    """Check each free margin at the solver tolerance of 1e-7, even near a pole."""
+    from benchmarks.cli import _fit_case
+
+    net = generate_pa_geographic_network(
+        10, average_degree=6.0, events_per_edge=8.0, seed=12, self_loops=False
+    )
+    c = derive_synthetic_constraints(net)
+    fit = _fit_case(
+        "w",
+        "strength",
+        net,
+        c,
+        self_loops=False,
+        tolerance=1e-7,
+        layers=layers,
+        known_fraction=0.2,
+        seed=12,
+    )
+    assert fit.converged
+    edges = net.edges
+    selected = np.random.default_rng(12).choice(
+        edges.num_edges, int(0.2 * edges.num_edges), replace=False
+    )
+    fixed = {(edges.source[t], edges.target[t]): edges.occ_num[t] for t in selected}
+    assert {(i, j): t for i, j, t in fit.fixed} == fixed
+    expected_out, expected_in = np.zeros((2, 10))
+    remaining_out, remaining_in = c.strength_out.copy(), c.strength_in.copy()
+    for (i, j), weight in fixed.items():
+        remaining_out[i] -= weight
+        remaining_in[j] -= weight
+    for i, xi in enumerate(fit.x):
+        free = np.array([i != j and (i, j) not in fixed for j in range(10)])
+        q = xi * fit.y[free]
+        assert np.all((q >= 0) & (q < 1))
+        mean = layers * q / (1 - q)
+        expected_out[i] = mean.sum()
+        expected_in[free] += mean
+    for expected, target in [
+        (expected_out, remaining_out),
+        (expected_in, remaining_in),
+    ]:
+        assert np.all(np.abs(expected - target) <= 1e-7 * np.maximum(1, target))
+    _check_draws("w", "strength", fit, net, c)

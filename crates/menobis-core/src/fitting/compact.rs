@@ -212,18 +212,7 @@ pub fn fit(
         let mut target = s.clone();
         if let Some(e) = edges { target.push(e); } else { target.extend_from_slice(&k); }
         let problem = Joint { n, family, mask: &mask, target };
-        let e = edges.unwrap_or_else(|| k[..n].iter().sum());
-        let density = (e / mask.n_free().max(1) as f64).clamp(1e-8,1.-1e-8);
-        let layers = f64::from(law.layers().unwrap_or(1));
-        let q = match family {
-            Family::W(_) => ((total/e-1.)/(total/e-1.+layers)).clamp(0.01,0.9),
-            Family::B(_) => (1./layers).min(1.),
-            Family::Me => 1.,
-        };
-        let v = (density/(1.-density)).ln();
-        let mut theta = vec![if edges.is_some() { v } else { v/2. }; problem.target.len()];
-        theta[..2*n].fill(q.ln()/2.);
-        let state = problem.refine_on_face(theta,tol,0,budget,&out.limits)
+        let state = problem.solve_on_face(tol, budget, &out.limits)
             .ok_or("invalid starting point for the residual dual")?;
         out.x.copy_from_slice(&state.params[..n]);
         out.y.copy_from_slice(&state.params[n..2*n]);
