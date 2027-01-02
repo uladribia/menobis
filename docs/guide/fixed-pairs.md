@@ -11,7 +11,7 @@ Pass `known_source`, `known_target` and `known_occnum` together to
 microcanonical route. Use arrays of equal length with one entry per
 distinct ordered pair. Supply the original totals including the fixed cells.
 
-!!! warning "Route-specific limitations"
+!!! warning "Microcanonical sampling limitations"
     Avoid `DEGREE_EVENTS` with known pairs. The Python path subtracts their
     contributions but currently omits the exclusions when calling Rust.
     A forbidden pair can reappear and a fixed positive pair can be duplicated.
@@ -74,9 +74,27 @@ if not fit.converged:
     raise RuntimeError(fit.status)
 ```
 
-The result is a `PartialFitResult`; the free-pair multipliers are fitted on
-the residual problem. Fixed pairs whose occupation exceeds the requested
-totals raise a validation error.
+Grand-canonical partial fits support `STRENGTH`, `STRENGTH_COST`,
+`STRENGTH_EDGES` and `STRENGTH_DEGREE`. The returned `PartialFitResult`
+stores multipliers and fixed exceptions. Read `fit.intensity_block(start, end)`
+for positive expected counts on a half-open range of source rows. Its
+`probability` column contains expected counts, including frozen positives.
+Accessing `fit.source`, `fit.target` or `fit.intensity` expands the entire table.
+
+```python
+from menobis.routing import sample_model, filter_model
+
+options = dict(family=ModelFamily.ME, constraint=Constraint.STRENGTH, fit=fit)
+edges = sample_model(**options, seed=7)
+result = filter_model(edges, **options)
+```
+
+Sampling and filtering inherit the mask, layers and loop policy. Explicit
+settings must agree with the fit. For residual strength and degree, a margin
+with `s = k` only allows unit positive counts. A B margin with `s = M*k`
+requires weight M on every occupied pair. Conflicting endpoints force
+zero. Local capacity and connected-component checks can detect contradictions
+but cannot prove general feasibility.
 
 ## Sampling example
 

@@ -121,6 +121,7 @@ fn balance_b_strength_cost_coordinates(
 
         // Convergence: check predicted strengths
         let mut max_err = 0.0_f64;
+        let mut incoming = vec![0.; n];
         for i in 0..n {
             let mut pred = 0.0;
             for j in 0..n {
@@ -128,9 +129,14 @@ fn balance_b_strength_cost_coordinates(
                     continue;
                 }
                 let f_ij = (-gamma * coord_distance(coord_x, coord_y, i, j)).exp();
-                pred += b_expected(x[i], y[j], f_ij, layers);
+                let value = b_expected(x[i], y[j], f_ij, layers);
+                pred += value;
+                incoming[j] += value;
             }
             max_err = max_err.max((pred - strength_out[i]).abs());
+        }
+        for (sum, goal) in incoming.iter().zip(strength_in) {
+            max_err = max_err.max((sum - goal).abs());
         }
         if max_err < tolerance {
             return FitResult {

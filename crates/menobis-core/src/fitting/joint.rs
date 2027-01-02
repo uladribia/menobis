@@ -3,6 +3,8 @@
 //! With Z = 1 + v (A(q) - 1), derivatives of log Z in log q and log v
 //! give E[T] and P(T > 0). The mixed derivative is E[T] (1 - P(T > 0)).
 //! Scatter the resulting covariance blocks to apply the dual Hessian.
+mod pcg;
+use super::joint_profile::{self, Counters, Mode};
 use super::{StrengthDegreeFitResult, StrengthEdgesFitResult};
 use crate::constraints::mask::PairMask;
 
@@ -36,6 +38,45 @@ impl Family {
             Some(cell) => (cell.log_z, cell.p, cell.mean),
             None => (f64::INFINITY, f64::NAN, f64::NAN),
         }
+    }
+
+    // On a face s=k or s=Mk, the only possible positive count is r.
+    // The odds reduce to v*d(r)*q^r (u=v*q for the unit face).
+    // If the endpoints force different positive counts only zero remains.
+    fn restricted(self, q: f64, log_v: f64, left: u32, right: u32) -> Option<Cell> {
+        if left == 0 && right == 0 {
+            return self.cell(q, log_v);
+        }
+        if (left != 0 && right != 0 && left != right) || q == 0. {
+            return Some(Cell {
+                log_z: 0.,
+                mean: 0.,
+                var: 0.,
+                p: 0.,
+            });
+        }
+        let count = f64::from(left.max(right));
+        let coefficient = match self {
+            Self::B(m) | Self::W(m) if count == 1. => f64::from(m),
+            _ => 1.,
+        };
+        let odds = log_v + coefficient.ln() + count * q.ln();
+        let tail = (-odds.abs()).exp();
+        let p = if odds > 0. {
+            1. / (1. + tail)
+        } else {
+            tail / (1. + tail)
+        };
+        Some(Cell {
+            log_z: odds.max(0.) + tail.ln_1p(),
+            mean: count * p,
+            var: count * count * p * (1. - p),
+            p,
+        })
+    }
+
+    pub(super) fn probability(self, q: f64, v: f64, left: u32, right: u32) -> Option<f64> {
+        self.restricted(q, v.ln(), left, right).map(|cell| cell.p)
     }
 
     // For the unmodified law compute log partition, mean and E[T²]/E[T].
@@ -97,6 +138,7 @@ pub(super) struct State {
     pub params: Vec<f64>,
     pub grad: Vec<f64>,
     diag: Vec<f64>,
+    cross: Vec<f64>,
     pub objective: f64,
     pub error: f64,
     pub max_q: f64,
@@ -174,7 +216,7 @@ impl Joint<'_> {
 
     // Stream the same pair covariances for the diagonal and Hessian products.
     // Evaluate at actual rounded multipliers, including the final certificate.
-    fn evaluate(&self, theta: &[f64], iterations: usize) -> Option<State> {
+    fn evaluate(&self, theta: &[f64], iterations: usize, limits: &[u32]) -> Option<State> {
         let params: Vec<_> = theta
             .iter()
             .zip(&self.target)
@@ -187,12 +229,30 @@ impl Joint<'_> {
             params,
             grad: self.target.iter().map(|s| -s).collect(),
             diag: vec![0.; theta.len()],
-            objective: -dot(theta, &self.target),
+            cross: if self.degree() && joint_profile::mode() == Mode::ReducedBlock {
+                vec![0.; 2 * self.n]
+            } else {
+                Vec::new()
+            },
+            objective: 0.,
             error: 0.,
             max_q: 0.,
             iterations,
         };
 
+        // Near convergence the Armijo decrement can be smaller than the
+        // rounding error of a million successive additions. Compensate the
+        // sum instead of relaxing the certificate or increasing the budget.
+        let mut correction = 0.;
+        let mut add = |value: f64, sum: &mut f64| {
+            let term = value - correction;
+            let next = *sum + term;
+            correction = (next - *sum) - term;
+            *sum = next;
+        };
+        for (&log_multiplier, &target) in theta.iter().zip(&self.target) {
+            add(-log_multiplier * target, &mut state.objective);
+        }
         self.pairs(|a, b, c, d| {
             let q = state.params[a] * state.params[b];
             let v = state.params[c] * d.map_or(1., |k| state.params[k]);
@@ -201,13 +261,23 @@ impl Joint<'_> {
                 mean,
                 var,
                 log_z,
-            }) = self.family.cell(q, v.ln())
+            }) = self.family.restricted(
+                q,
+                v.ln(),
+                limits.get(a).copied().unwrap_or(0),
+                limits.get(b).copied().unwrap_or(0),
+            )
             else {
                 state.objective = f64::INFINITY;
                 return;
             };
             state.max_q = state.max_q.max(q);
-            state.objective += log_z;
+            add(log_z, &mut state.objective);
+            if !state.cross.is_empty() {
+                let covariance = mean * (1. - p);
+                state.cross[a] += covariance;
+                state.cross[b] += covariance;
+            }
             for k in [a, b] {
                 state.grad[k] += mean;
                 state.diag[k] += var;
@@ -229,13 +299,21 @@ impl Joint<'_> {
         Some(state)
     }
 
-    fn product(&self, state: &State, dir: &[f64], out: &mut [f64]) {
+    fn product(&self, state: &State, dir: &[f64], out: &mut [f64], limits: &[u32]) {
         let x = &state.params;
 
         self.pairs(|a, b, c, d| {
             let q = x[a] * x[b];
             let v = x[c] * d.map_or(1., |k| x[k]);
-            let Cell { mean, var, p, .. } = self.family.cell(q, v.ln()).expect("validated pair");
+            let Cell { mean, var, p, .. } = self
+                .family
+                .restricted(
+                    q,
+                    v.ln(),
+                    limits.get(a).copied().unwrap_or(0),
+                    limits.get(b).copied().unwrap_or(0),
+                )
+                .expect("validated pair");
             let cov = mean * (1. - p);
             let u = dir[a] + dir[b];
             let w = dir[c] + d.map_or(0., |k| dir[k]);
@@ -250,44 +328,6 @@ impl Joint<'_> {
         });
     }
 
-    // Relative ridge handles redundant row/column totals and disconnected masks.
-    fn direction(&self, state: &State) -> Vec<f64> {
-        let size = self.target.len();
-        let mut step = vec![0.; size];
-        let mut r: Vec<_> = state.grad.iter().map(|g| -g).collect();
-        let ridge: Vec<_> = state.diag.iter().map(|v| 1e-11 * v.max(1.)).collect();
-        let diag: Vec<_> = state.diag.iter().zip(&ridge).map(|(v, s)| v + s).collect();
-        let mut p: Vec<_> = r.iter().zip(&diag).map(|(v, d)| v / d).collect();
-        let mut hp = vec![0.; size];
-        let mut rz = dot(&r, &p);
-        let threshold = rz * state.error.clamp(1e-8, 1e-3);
-        for _ in 0..(2 * size).min(80) {
-            for i in 0..size {
-                hp[i] = ridge[i] * p[i];
-            }
-            self.product(state, &p, &mut hp);
-            let curvature = dot(&p, &hp);
-            if curvature <= 0. || !curvature.is_finite() {
-                break;
-            }
-            let alpha = rz / curvature;
-            let mut next = 0.;
-            for i in 0..size {
-                step[i] += alpha * p[i];
-                r[i] -= alpha * hp[i];
-                next += r[i] * r[i] / diag[i];
-            }
-            if next <= threshold {
-                break;
-            }
-            for i in 0..size {
-                p[i] = r[i] / diag[i] + next / rz * p[i];
-            }
-            rz = next;
-        }
-        step
-    }
-
     pub fn solve(&self, tol: f64, budget: usize) -> Option<State> {
         let Family::W(m) = self.family else {
             return None;
@@ -295,16 +335,31 @@ impl Joint<'_> {
         self.refine(self.initial(m), tol, 0, budget)
     }
 
-    pub fn refine(
+    pub fn refine(&self, theta: Vec<f64>, tol: f64, used: usize, budget: usize) -> Option<State> {
+        self.refine_on_face(theta, tol, used, budget, &[])
+    }
+
+    pub(super) fn refine_on_face(
         &self,
         mut theta: Vec<f64>,
         tol: f64,
         used: usize,
         budget: usize,
+        limits: &[u32],
     ) -> Option<State> {
-        let mut state = self.evaluate(&theta, used)?;
+        let coords = pcg::Coordinates::new(self, limits, joint_profile::mode());
+        let mut stats = Counters {
+            variables: theta.len(),
+            active: coords.len(),
+            evaluations: 1,
+            ..Counters::default()
+        };
+        let Some(mut state) = self.evaluate(&theta, used, limits) else {
+            joint_profile::record(stats);
+            return None;
+        };
         while state.error > tol && state.iterations < budget {
-            let step = self.direction(&state);
+            let step = self.direction(&state, limits, &coords, &mut stats);
             let slope = dot(&state.grad, &step);
             if slope >= 0. || !slope.is_finite() {
                 break;
@@ -317,23 +372,27 @@ impl Joint<'_> {
                 for i in 0..theta.len() {
                     trial[i] = theta[i] + scale * step[i];
                 }
-                if let Some(candidate) = self.evaluate(&trial, state.iterations + 1) {
+                stats.evaluations += 1;
+                if let Some(candidate) = self.evaluate(&trial, state.iterations + 1, limits) {
                     let delta = candidate.objective - state.objective;
                     if delta <= 1e-4 * scale * slope
                         || (delta <= slack && candidate.error < state.error)
                     {
+                        stats.steps += 1;
                         state = candidate;
                         theta = trial;
                         accepted = true;
                         break;
                     }
                 }
+                stats.rejected += 1;
                 scale *= 0.5;
             }
             if !accepted {
                 break;
             }
         }
+        joint_profile::record(stats);
         Some(state)
     }
 }
@@ -356,13 +415,13 @@ mod tests {
                 let dir: Vec<_> = (0..dim).map(|k| (k as f64).cos()).collect();
                 let eval = |t: f64| {
                     let theta: Vec<_> = dir.iter().map(|d| -0.5 + t * d).collect();
-                    model.evaluate(&theta, 0).unwrap()
+                    model.evaluate(&theta, 0, &[]).unwrap()
                 };
                 let eps = 1e-5;
                 let (left, right) = (eval(-eps), eval(eps));
                 let mut hv = vec![0.; dim];
                 let state = eval(0.);
-                model.product(&state, &dir, &mut hv);
+                model.product(&state, &dir, &mut hv, &[]);
                 let slope = (right.objective - left.objective) / (2. * eps);
                 assert!((slope - dot(&state.grad, &dir)).abs() < 1e-7);
                 for (i, &value) in hv.iter().enumerate() {
@@ -371,6 +430,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn mixed_faces_remove_only_redundant_coordinates() {
+        // B(2), q=v=1. The first margin allows 0 or 1, the second
+        // allows 0 or 2, the last is unrestricted. Opposite faces give 0.
+        let mask = PairMask::from_self_loops(3, true);
+        let s = [4. / 3., 2., 8. / 3.];
+        let k = [4. / 3., 1., 23. / 12.];
+        let model = Joint {
+            n: 3,
+            family: Family::B(2),
+            mask: &mask,
+            target: [s, s, k, k].concat(),
+        };
+        let limits = [1, 2, 0, 1, 2, 0];
+        let init = vec![-0.2; 12];
+        for mode in [
+            Mode::FullDiagonal,
+            Mode::ReducedDiagonal,
+            Mode::ReducedBlock,
+        ] {
+            let (result, stats) = joint_profile::measure(mode, || {
+                model
+                    .refine_on_face(init.clone(), 1e-9, 0, 60, &limits)
+                    .unwrap()
+            });
+            assert!(result.error < 1e-9);
+            assert_eq!(
+                stats.active,
+                if mode == Mode::FullDiagonal { 12 } else { 8 }
+            );
+            assert_eq!(stats.evaluations, 1 + stats.steps + stats.rejected);
+            assert_eq!(stats.steps, result.iterations);
+            assert!(stats.products >= stats.steps);
+            assert_eq!(stats.blocks > 0, mode == Mode::ReducedBlock);
+            if mode != Mode::FullDiagonal {
+                for i in [0, 1, 3, 4] {
+                    assert_eq!(result.params[i], init[i].exp());
+                }
+            }
+        }
+        assert_eq!(joint_profile::mode(), Mode::ReducedBlock);
     }
 
     #[test]

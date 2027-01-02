@@ -4,7 +4,8 @@ use menobis_core::{
     distribution::OccupationFamily,
     filter::{detect_absent_provider, filter_observed_provider, AbsentFilterOptions},
     generation::grandcanonical::sample_provider,
-    pairs::BoundaryProvider,
+    pairs::{BoundaryProvider, PairDistributionProvider},
+    fitting::compact::{self, CompactFit},
 };
 
 type Params = (
@@ -62,19 +63,30 @@ pub(crate) fn filter_boundary(
     options: Option<(f64, f64, f64, Option<usize>)>,
 ) -> PyResult<(ObservedFilter, Option<AbsentFilter>)> {
     let model = provider(params)?;
+    filter(&model, model.x.len(), sources, targets, counts, options)
+}
+
+fn filter<P: PairDistributionProvider>(
+    model: &P,
+    n: usize,
+    sources: Vec<u64>,
+    targets: Vec<u64>,
+    counts: Vec<u64>,
+    options: Option<(f64, f64, f64, Option<usize>)>,
+) -> PyResult<(ObservedFilter, Option<AbsentFilter>)> {
     if sources.len() != targets.len()
         || targets.len() != counts.len()
         || sources
             .iter()
             .chain(&targets)
-            .any(|&i| i as usize >= model.x.len())
+            .any(|&i| i as usize >= n)
     {
         return Err(PyValueError::new_err("invalid edge table for boundary fit"));
     }
-    let obs = filter_observed_provider(&sources, &targets, &counts, &model);
+    let obs = filter_observed_provider(&sources, &targets, &counts, model);
     let absent = options.map(|(alpha_lower, min_occupation, min_expected, max_absent)| {
         let a = detect_absent_provider(
-            &model,
+            model,
             &sources,
             &targets,
             AbsentFilterOptions {
@@ -101,4 +113,85 @@ pub(crate) fn filter_boundary(
         ),
         absent,
     ))
+}
+
+#[pyclass(frozen)]
+pub(crate) struct CompactModel {
+    fit: CompactFit,
+}
+
+type Parameters = (
+    Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, f64, f64, u32,
+    Vec<u32>, Vec<(usize, f64)>, bool, usize,
+);
+
+#[pymethods]
+impl CompactModel {
+    fn parameters(&self) -> Parameters {
+        let f = &self.fit;
+        (f.x.clone(), f.y.clone(), f.z.clone(), f.w.clone(), f.lam, f.gamma,
+         f.constant_weight, f.limits.clone(), f.boundary.clone(), f.converged, f.iterations)
+    }
+
+    fn sample(&self, seed: u64) -> (Vec<u64>, Vec<u64>, Vec<u64>) {
+        let draw = sample_provider(&self.fit, seed);
+        (draw.sources, draw.targets, draw.occ_nums)
+    }
+
+    fn intensities(&self, start: usize, end: usize) -> PyResult<(Vec<u64>, Vec<u64>, Vec<f64>)> {
+        if start > end || end > self.fit.x.len() {
+            return Err(PyValueError::new_err("invalid row bounds"));
+        }
+        let (mut src, mut dst, mut values) = (Vec::new(), Vec::new(), Vec::new());
+        for i in start..end {
+            for j in 0..self.fit.y.len() {
+                if let Some(law) = self.fit.distribution(i, j) {
+                    let mu = law.expected();
+                    if mu > 0. {
+                        src.push(i as u64);
+                        dst.push(j as u64);
+                        values.push(mu);
+                    }
+                }
+            }
+        }
+        Ok((src, dst, values))
+    }
+
+    #[pyo3(signature=(sources, targets, counts, options=None))]
+    fn filter(
+        &self, sources: Vec<u64>, targets: Vec<u64>, counts: Vec<u64>,
+        options: Option<(f64, f64, f64, Option<usize>)>,
+    ) -> PyResult<(ObservedFilter, Option<AbsentFilter>)> {
+        filter(&self.fit, self.fit.x.len(), sources, targets, counts, options)
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature=(name, layers, strengths, degrees, known, loops, tolerance, budget, edges=None, cost=None, coords=None))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fit_compact(
+    name: &str,
+    layers: u32,
+    strengths: Vec<f64>,
+    degrees: Vec<f64>,
+    known: Vec<(usize, usize, u64)>,
+    loops: bool,
+    tolerance: f64,
+    budget: usize,
+    edges: Option<f64>,
+    cost: Option<f64>,
+    coords: Option<(Vec<f64>, Vec<f64>)>,
+) -> PyResult<CompactModel> {
+    let law = match name {
+        "poisson" => OccupationFamily::Poisson,
+        "binomial" => OccupationFamily::Binomial(layers),
+        "geometric" => OccupationFamily::Geometric,
+        "negative_binomial" => OccupationFamily::NegativeBinomial(layers),
+        _ => return Err(PyValueError::new_err("unknown occupation family")),
+    };
+    let opts = CostFitOptions { self_loops: loops, tolerance, max_iterations: budget };
+    let fit = compact::fit(law, strengths, degrees, edges, cost, coords, known, opts)
+        .map_err(PyValueError::new_err)?;
+    Ok(CompactModel { fit })
 }

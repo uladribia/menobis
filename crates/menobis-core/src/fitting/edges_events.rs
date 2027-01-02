@@ -35,7 +35,7 @@ pub struct EdgesEventsFitResult {
     pub occupation: f64,
     /// Conditional mean `E[t_ij | t_ij > 0] = T/E`.
     pub positive_mean: f64,
-    /// Always true: the two scalar equations solve by bisection.
+    /// Whether the represented positive mean meets the numerical tolerance.
     pub converged: bool,
     /// Bisection iterations for the conditional-mean solve.
     pub iterations: usize,
@@ -92,55 +92,32 @@ fn partition_factor(family: OccupationFamily, q: f64) -> f64 {
 
 /// Conditional mean `q G'_F(q) / G_F(q)` for the given family.
 fn conditional_mean(family: OccupationFamily, q: f64, _layers: u32) -> f64 {
+    if q == 0. {
+        return 1.;
+    }
     match family {
-        OccupationFamily::Poisson => {
-            if q <= 0.0 {
-                1.0
-            } else {
-                q / (1.0 - (-q).exp())
-            }
-        }
+        OccupationFamily::Poisson => q / -(-q).exp_m1(),
+        OccupationFamily::Binomial(m) if q.is_infinite() => f64::from(m),
         OccupationFamily::Binomial(m) => {
-            if q <= 0.0 {
-                1.0
-            } else {
-                let base = 1.0 + q;
-                let mf = f64::from(m);
-                mf * q * base.powi(m as i32 - 1) / (base.powi(m as i32) - 1.0)
-            }
+            let m = f64::from(m);
+            m * (q / (1. + q)) / -(-m * q.ln_1p()).exp_m1()
         }
-        OccupationFamily::Geometric => {
-            let qq = q.clamp(0.0, 1.0 - 1e-15);
-            1.0 / (1.0 - qq)
-        }
+        OccupationFamily::Geometric => 1. / (1. - q),
         OccupationFamily::NegativeBinomial(m) => {
-            if q <= 0.0 {
-                1.0
-            } else {
-                let qq = q.clamp(0.0, 1.0 - 1e-15);
-                let mf = f64::from(m);
-                mf * qq * (1.0 - qq).powi(-(m as i32) - 1) / ((1.0 - qq).powi(-(m as i32)) - 1.0)
-            }
+            let m = f64::from(m);
+            m * q / (1. - q) / -(m * (-q).ln_1p()).exp_m1()
         }
     }
 }
 
-/// Solve `conditional_mean(q) = target` by bisection over `q`.
-///
-/// Poisson/Binomial have unbounded support; the bracket is expanded
-/// exponentially until the conditional mean exceeds the target. W families
-/// are bounded to `q in (0, 1)`.
+/// Solve in the interior only. Zero and infinite odds encode exact point masses.
 fn solve_q(
     family: OccupationFamily,
     target: f64,
     layers: u32,
     max_iterations: usize,
 ) -> Result<(f64, usize), EdgesEventsFitError> {
-    let valid: bool = match family {
-        OccupationFamily::Poisson | OccupationFamily::Binomial(_) => true,
-        OccupationFamily::Geometric | OccupationFamily::NegativeBinomial(_) => target > 1.0,
-    };
-    if !valid {
+    if !target.is_finite() || target < 1. || layers == 0 {
         return Err(EdgesEventsFitError::MeanOutOfSupport);
     }
     if let OccupationFamily::Binomial(m) = family {
@@ -150,6 +127,9 @@ fn solve_q(
     }
     if target == 1.0 {
         return Ok((0.0, 0));
+    }
+    if matches!(family, OccupationFamily::Binomial(m) if target == f64::from(m)) {
+        return Ok((f64::INFINITY, 0));
     }
     let (mut lo, mut hi) = match family {
         OccupationFamily::Poisson | OccupationFamily::Binomial(_) => {
@@ -170,8 +150,8 @@ fn solve_q(
         } else {
             hi = mid;
         }
-        if hi - lo < 1e-14 * hi.max(1.0) {
-            return Ok((0.5 * (lo + hi), iter + 1));
+        if (conditional_mean(family, mid, layers) - target).abs() <= 1e-14 * target {
+            return Ok((mid, iter + 1));
         }
     }
     Ok((0.5 * (lo + hi), max_iterations))
@@ -194,7 +174,7 @@ pub fn fit_edges_events(
 ) -> Result<EdgesEventsFitResult, EdgesEventsFitError> {
     let e = total_edges;
     let t = total_events as f64;
-    if e <= 0.0 {
+    if !e.is_finite() || e <= 0.0 {
         return Err(EdgesEventsFitError::ZeroEdges);
     }
     if t < e {
@@ -221,7 +201,8 @@ pub fn fit_edges_events(
         lam,
         occupation,
         positive_mean,
-        converged: true,
+        converged: (conditional_mean(family, q, layers) - positive_mean).abs()
+            <= 1e-10 * positive_mean,
         iterations,
     })
 }

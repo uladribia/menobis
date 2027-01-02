@@ -561,7 +561,7 @@ fn expected_masked_coordinate_cost(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn fit_masked_strength_cost_poisson_coordinates(
+pub(super) fn fit_masked_strength_cost_poisson_coordinates(
     strength_out: &[f64],
     strength_in: &[f64],
     coord_x: &[f64],

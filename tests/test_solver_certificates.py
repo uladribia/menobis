@@ -123,6 +123,21 @@ def test_joint_moments(
         max_iterations=500 if scenario else 100,
     )
     assert fit.converged
+    if getattr(fit, "_compact", None) is not None:
+        # A face changes the admissible positive weights. Check the original
+        # margins with the independent oracle that knows those restrictions.
+        from types import SimpleNamespace
+
+        from benchmarks.certificates import certify
+
+        targets = SimpleNamespace(
+            strength_out=so, strength_in=si, degree_out=ko, degree_in=ki,
+            total_edges=ko.sum(),
+        )
+        name = "strength-degree" if degree else "strength-edges"
+        certificate = certify(fit, name, targets, None, self_loops=loops)
+        assert certificate["max_scaled_error"] <= 1e-7
+        return
     if degree:
         assert isinstance(fit, StrengthDegreeFit)
         zz, ww = fit.z, fit.w
